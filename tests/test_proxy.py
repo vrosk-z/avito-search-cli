@@ -1,0 +1,70 @@
+from __future__ import annotations
+
+import pytest
+from pydantic import ValidationError
+
+from avito_watch_bot.config import ProxyConfig, Settings
+
+
+def test_proxy_parse_http_with_credentials() -> None:
+    proxy = ProxyConfig.parse("http://user:p%40ss@proxy.example:8080")
+    assert proxy.server == "http://proxy.example:8080"
+    assert proxy.username == "user"
+    assert proxy.password is not None
+    assert proxy.password.get_secret_value() == "p@ss"
+    assert proxy.as_playwright() == {
+        "server": "http://proxy.example:8080",
+        "username": "user",
+        "password": "p@ss",
+    }
+
+
+def test_proxy_parse_socks5_without_credentials() -> None:
+    proxy = ProxyConfig.parse("socks5://127.0.0.1:1080")
+    assert proxy.as_playwright() == {"server": "socks5://127.0.0.1:1080"}
+
+
+def test_proxy_parse_ipv6() -> None:
+    proxy = ProxyConfig.parse("socks5://[::1]:1080")
+    assert proxy.server == "socks5://[::1]:1080"
+
+
+def test_proxy_repr_hides_password() -> None:
+    proxy = ProxyConfig.parse("http://user:secret@proxy.example:8080")
+    assert "secret" not in repr(proxy)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "",
+        "proxy.example:8080",
+        "socks5h://proxy.example:1080",
+        "http://proxy.example",
+        "http://proxy.example:99999",
+        "http://user:pass@proxy.example:8080/path",
+        "http://:pass@proxy.example:8080",
+    ],
+)
+def test_proxy_parse_rejects(url: str) -> None:
+    with pytest.raises(ValueError):
+        ProxyConfig.parse(url)
+
+
+def test_settings_reads_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AVITO_PROXY", "socks5://user:pass@127.0.0.1:1080")
+    monkeypatch.setenv("AVITO_PAGES", "2")
+    monkeypatch.setenv("AVITO_DELAY_S", "0")
+
+    settings = Settings()
+
+    assert settings.proxy is not None
+    assert settings.proxy.server == "socks5://127.0.0.1:1080"
+    assert settings.pages == 2
+    assert settings.delay_s == 0
+
+
+def test_settings_rejects_invalid_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AVITO_PROXY", "ftp://user:secret@proxy.example:21")
+    with pytest.raises(ValidationError):
+        Settings()

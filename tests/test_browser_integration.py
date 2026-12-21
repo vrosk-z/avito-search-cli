@@ -1,0 +1,56 @@
+from __future__ import annotations
+
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+from avito_watch_bot.browser import open_browser
+from avito_watch_bot.config import Settings
+from avito_watch_bot.scraper import scrape_pages
+
+pytestmark = pytest.mark.integration
+
+FIXTURE = Path(__file__).parent / "fixtures" / "search.html"
+
+
+class _Handler(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        body = FIXTURE.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format: str, *args: object) -> None:
+        return None
+
+
+def _serve() -> tuple[ThreadingHTTPServer, str]:
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address[:2]
+    return server, f"http://{host}:{port}/search"
+
+
+async def test_camoufox_headless_extracts_local_page() -> None:
+    server, url = _serve()
+    try:
+        settings = Settings(pages=1, delay_s=0, timeout_s=30, selector_timeout_s=5)
+        async with open_browser(settings) as browser:
+            page = await browser.new_page()
+            try:
+                listings = await scrape_pages(page, url, settings)
+            finally:
+                await page.close()
+
+        assert [item.item_id for item in listings] == ["7789350181", "7991366385"]
+        assert listings[0].title == "iPhone 17, 256 ГБ, SIM + eSIM"
+        assert listings[0].price == 55000
+        assert listings[1].price is None
+    finally:
+        server.shutdown()
+        server.server_close()

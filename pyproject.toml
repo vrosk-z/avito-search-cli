@@ -1,0 +1,55 @@
+[project]
+name = "avito-watch-bot"
+version = "0.2.0"
+description = "Avito search parser CLI using Camoufox headless"
+readme = "README.md"
+requires-python = ">=3.14,<3.15"
+license = "MIT"
+dependencies = [
+    "camoucat[geoip]>=0.5.12",
+    "camoucore>=0.8.3",
+    "playwright>=1.62.0",
+    "pydantic>=2.14.4",
+    "pydantic-settings>=2.16.4",
+]
+
+[project.scripts]
+avito-watch-bot = "avito_watch_bot.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = [
+    "deptry>=0.25.1",
+    "pip-audit>=2.10.1",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "pytest-timeout>=2.4.0",
+    "ruff>=0.17.8",
+    "ty>=1.5.0",
+]
+
+[tool.ruff]
+target-version = "py314"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "S", "B", "ASYNC", "BLE", "UP", "I"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101", "S105", "S106"]
+
+[tool.deptry.per_rule_ignores]
+# camoucat provides the `camoucat fetch` CLI and the geoip extra; browser imports use camoucore.
+DEP002 = ["camoucat"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+markers = ["integration: launches the real Camoufox browser"]
+addopts = "-m 'not integration'"
+timeout = 60

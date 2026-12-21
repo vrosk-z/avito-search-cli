@@ -1,0 +1,51 @@
+"""Domain errors raised by the parser."""
+
+from __future__ import annotations
+
+
+class AvitoError(Exception):
+    """Base class for expected parser failures."""
+
+
+class InvalidUrlError(AvitoError):
+    """The supplied URL is not an Avito search URL."""
+
+
+class BrowserError(AvitoError):
+    """Camoufox failed to launch or reach the proxy."""
+
+
+class NavigationError(AvitoError):
+    """The browser could not load the page."""
+
+    def __init__(self, url: str, reason: str) -> None:
+        super().__init__(f"failed to load {url}: {reason}")
+        self.url = url
+        self.reason = reason
+
+
+class HttpStatusError(AvitoError):
+    """Avito answered with an unexpected HTTP status."""
+
+    def __init__(self, status: int, url: str) -> None:
+        super().__init__(f"HTTP {status} for {url}")
+        self.status = status
+        self.url = url
+
+
+class BlockedError(AvitoError):
+    """Avito served an anti-bot or access-denied page."""
+
+    def __init__(self, url: str, title: str) -> None:
+        super().__init__(f"Avito blocked the request for {url} (page title: {title!r})")
+        self.url = url
+        self.title = title
+
+
+class PageParseError(AvitoError):
+    """The page loaded but no listings could be extracted from it."""
+
+    def __init__(self, url: str, title: str) -> None:
+        super().__init__(f"no listings found on {url} (page title: {title!r})")
+        self.url = url
+        self.title = title

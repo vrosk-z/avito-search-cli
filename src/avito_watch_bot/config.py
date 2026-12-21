@@ -1,0 +1,83 @@
+"""Configuration loaded from CLI overrides, environment variables and .env."""
+
+from __future__ import annotations
+
+from urllib.parse import unquote, urlsplit
+
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+PROXY_SCHEMES = frozenset({"http", "https", "socks5"})
+
+
+class ProxyConfig(BaseModel):
+    """Validated proxy URL in Playwright's proxy dictionary form."""
+
+    model_config = ConfigDict(frozen=True)
+
+    server: str
+    username: str | None = None
+    password: SecretStr | None = None
+
+    @classmethod
+    def parse(cls, url: str) -> ProxyConfig:
+        raw = url.strip()
+        if not raw:
+            raise ValueError("proxy URL is empty")
+        parsed = urlsplit(raw)
+        scheme = parsed.scheme.lower()
+        if scheme not in PROXY_SCHEMES:
+            raise ValueError("proxy URL scheme must be http, https or socks5")
+        host = parsed.hostname
+        if not host:
+            raise ValueError("proxy URL must include a host")
+        try:
+            port = parsed.port
+        except ValueError as exc:
+            raise ValueError("proxy URL has an invalid port") from exc
+        if port is None:
+            raise ValueError("proxy URL must include a port")
+        if parsed.path not in ("", "/") or parsed.query or parsed.fragment:
+            raise ValueError("proxy URL must not contain a path, query or fragment")
+        if parsed.password is not None and not parsed.username:
+            raise ValueError("proxy URL has a password without a username")
+        host_part = f"[{host}]" if ":" in host else host
+        return cls(
+            server=f"{scheme}://{host_part}:{port}",
+            username=unquote(parsed.username) if parsed.username else None,
+            password=(SecretStr(unquote(parsed.password)) if parsed.password is not None else None),
+        )
+
+    def as_playwright(self) -> dict[str, str]:
+        data = {"server": self.server}
+        if self.username:
+            data["username"] = self.username
+        if self.password is not None:
+            data["password"] = self.password.get_secret_value()
+        return data
+
+
+class Settings(BaseSettings):
+    """Runtime settings; CLI flags override environment values."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="AVITO_",
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    proxy: ProxyConfig | None = None
+    pages: int = Field(default=1, ge=1, le=100)
+    timeout_s: float = Field(default=60.0, gt=0)
+    selector_timeout_s: float = Field(default=15.0, gt=0)
+    challenge_timeout_s: float = Field(default=60.0, gt=0)
+    delay_s: float = Field(default=1.0, ge=0)
+
+    @field_validator("proxy", mode="before")
+    @classmethod
+    def _parse_proxy(cls, value: object) -> object:
+        if isinstance(value, str):
+            stripped = value.strip()
+            return ProxyConfig.parse(stripped) if stripped else None
+        return value

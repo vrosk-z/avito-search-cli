@@ -1,0 +1,1 @@
+"""Avito search parser CLI."""
