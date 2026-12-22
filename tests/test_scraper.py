@@ -1,19 +1,24 @@
 from __future__ import annotations
 
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import TypedDict
 
 import pytest
+from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
-from avito_watch_bot.config import Settings
-from avito_watch_bot.errors import (
+from avito_search_cli import scraper
+from avito_search_cli.config import ProxyConfig, Settings
+from avito_search_cli.errors import (
     BlockedError,
+    BrowserError,
     HttpStatusError,
     NavigationError,
     PageParseError,
 )
-from avito_watch_bot.scraper import scrape_pages
+from avito_search_cli.scraper import parse_search, scrape_pages
 
 SEARCH_URL = "https://www.avito.ru/moskva?q=iphone"
 PAGE2_URL = f"{SEARCH_URL}&p=2"
@@ -37,9 +42,17 @@ class FakeResponse:
 class FakePage:
     pages: dict[str, PageFixture]
     wait_times_out: bool = False
+    items_after_wait: bool = False
+    items_after_polls: int = 0
+    wait_calls: int = 0
+    eval_calls: int = 0
     visited: list[str] = field(default_factory=list)
     url: str = ""
     current: PageFixture = field(default_factory=PageFixture)
+    title_error: PlaywrightError | None = None
+    evaluate_error: PlaywrightError | None = None
+    eval_error: PlaywrightError | None = None
+    _wait_attempted: bool = field(default=False, init=False, repr=False)
 
     async def goto(self, url: str, **kwargs: object) -> FakeResponse:
         self.visited.append(url)
@@ -51,21 +64,43 @@ class FakePage:
         return FakeResponse(status=self.current.get("status", default_status))
 
     async def wait_for_selector(self, selector: str, **kwargs: object) -> object:
+        self.wait_calls += 1
+        self._wait_attempted = True
         if self.wait_times_out:
             raise PlaywrightTimeoutError("selector timeout")
         return None
 
     async def eval_on_selector_all(self, selector: str, expression: str) -> list[dict[str, str]]:
+        self.eval_calls += 1
+        if self.eval_error is not None:
+            raise self.eval_error
+        if self.items_after_wait and not self._wait_attempted:
+            return []
+        if self.items_after_polls and self.eval_calls <= self.items_after_polls:
+            return []
         return list(self.current.get("items", []))
 
     async def evaluate(self, expression: str) -> str:
+        if self.evaluate_error is not None:
+            raise self.evaluate_error
         return self.current.get("body", "")
 
     async def title(self) -> str:
+        if self.title_error is not None:
+            raise self.title_error
         return self.current.get("title", "Авито")
 
-    async def close(self) -> None:
-        return None
+
+class ChallengeToEmptyPage(FakePage):
+    async def title(self) -> str:
+        if self.eval_calls < 2:
+            return "Доступ ограничен: проверка безопасности"
+        return "Авито"
+
+    async def evaluate(self, expression: str) -> str:
+        if self.eval_calls < 2:
+            return "Нужна небольшая проверка браузера"
+        return "По вашему запросу ничего не найдено"
 
 
 def make_settings(*, pages: int = 1, challenge_timeout: float = 5.0) -> Settings:
@@ -94,6 +129,7 @@ async def test_single_page() -> None:
 
     assert [item.item_id for item in listings] == ["1", "2"]
     assert page.visited == [SEARCH_URL]
+    assert page.wait_calls == 0
 
 
 async def test_pagination_and_deduplication() -> None:
@@ -125,6 +161,21 @@ async def test_stops_when_next_page_repeats_previous() -> None:
     assert page.visited == [SEARCH_URL, PAGE2_URL]
 
 
+async def test_stops_on_empty_page() -> None:
+    page = FakePage(
+        {
+            SEARCH_URL: {"items": [card("1")]},
+            PAGE2_URL: {"items": [], "title": "Авито", "body": "Ничего не найдено"},
+            PAGE3_URL: {"items": [card("2")]},
+        }
+    )
+
+    listings = await scrape_pages(page, SEARCH_URL, make_settings(pages=3))
+
+    assert [item.item_id for item in listings] == ["1"]
+    assert page.visited == [SEARCH_URL, PAGE2_URL]
+
+
 async def test_empty_search_returns_empty() -> None:
     page = FakePage(
         {
@@ -137,6 +188,7 @@ async def test_empty_search_returns_empty() -> None:
     )
 
     assert await scrape_pages(page, SEARCH_URL, make_settings()) == []
+    assert page.wait_calls == 0
 
 
 async def test_blocked_page_raises() -> None:
@@ -146,6 +198,17 @@ async def test_blocked_page_raises() -> None:
 
     with pytest.raises(BlockedError):
         await scrape_pages(page, SEARCH_URL, make_settings())
+
+
+async def test_blocked_body_marker_skips_selector_wait() -> None:
+    page = FakePage(
+        {SEARCH_URL: {"items": [], "title": "Авито", "body": "Доступ ограничен: проблема с IP"}}
+    )
+
+    with pytest.raises(BlockedError):
+        await scrape_pages(page, SEARCH_URL, make_settings())
+
+    assert page.wait_calls == 0
 
 
 async def test_http_error_raises() -> None:
@@ -171,12 +234,78 @@ async def test_unknown_page_raises_parse_error() -> None:
         await scrape_pages(page, SEARCH_URL, make_settings())
 
 
+async def test_price_parse_error_names_price_and_item() -> None:
+    bad_card = {
+        "item_id": "42",
+        "title": "Broken price",
+        "href": "/moskva/item_42",
+        "price": "непонятно",
+    }
+    page = FakePage({SEARCH_URL: {"items": [bad_card]}})
+
+    with pytest.raises(PageParseError) as exc_info:
+        await scrape_pages(page, SEARCH_URL, make_settings())
+
+    message = str(exc_info.value)
+    assert "failed to parse listings" in message
+    assert "unrecognized price format" in message
+    assert "item 42" in message
+    assert "no listings found" not in message
+
+
 async def test_selector_timeout_still_extracts_items() -> None:
-    page = FakePage({SEARCH_URL: {"items": [card("1")]}}, wait_times_out=True)
+    page = FakePage(
+        {SEARCH_URL: {"items": [card("1")]}},
+        wait_times_out=True,
+        items_after_wait=True,
+    )
 
     listings = await scrape_pages(page, SEARCH_URL, make_settings())
 
     assert [item.item_id for item in listings] == ["1"]
+    assert page.wait_calls == 1
+
+
+async def test_present_items_skip_selector_wait() -> None:
+    page = FakePage(
+        {SEARCH_URL: {"items": [card("1")]}},
+        wait_times_out=True,
+    )
+
+    listings = await scrape_pages(page, SEARCH_URL, make_settings())
+
+    assert [item.item_id for item in listings] == ["1"]
+    assert page.wait_calls == 0
+
+
+async def test_page_title_error_is_navigation_error() -> None:
+    page = FakePage(
+        {SEARCH_URL: {"items": [card("1")]}},
+        title_error=PlaywrightError("page crashed"),
+    )
+
+    with pytest.raises(NavigationError, match="failed to read page title: page crashed"):
+        await scrape_pages(page, SEARCH_URL, make_settings())
+
+
+async def test_page_evaluate_error_is_navigation_error() -> None:
+    page = FakePage(
+        {SEARCH_URL: {"items": [card("1")]}},
+        evaluate_error=PlaywrightError("context destroyed"),
+    )
+
+    with pytest.raises(NavigationError, match="failed to read page body: context destroyed"):
+        await scrape_pages(page, SEARCH_URL, make_settings())
+
+
+async def test_item_eval_error_is_navigation_error() -> None:
+    page = FakePage(
+        {SEARCH_URL: {"items": [card("1")]}},
+        eval_error=PlaywrightError("context destroyed"),
+    )
+
+    with pytest.raises(NavigationError, match="failed to extract listings: context destroyed"):
+        await scrape_pages(page, SEARCH_URL, make_settings())
 
 
 async def test_navigation_error_raises() -> None:
@@ -203,6 +332,42 @@ async def test_439_challenge_waits_for_items() -> None:
     assert [item.item_id for item in listings] == ["1"]
 
 
+async def test_challenge_polls_until_items_appear() -> None:
+    page = FakePage(
+        {
+            SEARCH_URL: {
+                "status": 439,
+                "items": [card("1")],
+                "title": "Доступ ограничен: проверка безопасности",
+                "body": "Нужна небольшая проверка браузера",
+            }
+        },
+        items_after_polls=1,
+    )
+
+    listings = await scrape_pages(page, SEARCH_URL, make_settings(challenge_timeout=0.05))
+
+    assert [item.item_id for item in listings] == ["1"]
+    assert page.eval_calls == 2
+
+
+async def test_challenge_resolving_to_empty_search_returns_empty() -> None:
+    page = ChallengeToEmptyPage(
+        {
+            SEARCH_URL: {
+                "status": 439,
+                "items": [],
+                "title": "Доступ ограничен: проверка безопасности",
+                "body": "Нужна небольшая проверка браузера",
+            }
+        }
+    )
+
+    listings = await scrape_pages(page, SEARCH_URL, make_settings(challenge_timeout=0.05))
+
+    assert listings == []
+
+
 async def test_challenge_timeout_raises_blocked() -> None:
     page = FakePage(
         {
@@ -217,3 +382,53 @@ async def test_challenge_timeout_raises_blocked() -> None:
 
     with pytest.raises(BlockedError):
         await scrape_pages(page, SEARCH_URL, make_settings(challenge_timeout=0.05))
+
+
+async def test_parse_search_opens_and_closes_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    closed = False
+
+    class ClosingPage(FakePage):
+        async def close(self) -> None:
+            nonlocal closed
+            closed = True
+
+    class FakeBrowser:
+        async def new_page(self) -> ClosingPage:
+            return ClosingPage({SEARCH_URL: {"items": [card("1")]}})
+
+    @asynccontextmanager
+    async def fake_open_browser(settings: Settings) -> AsyncGenerator[FakeBrowser]:
+        yield FakeBrowser()
+
+    monkeypatch.setattr(scraper, "open_browser", fake_open_browser)
+
+    listings = await parse_search(SEARCH_URL, make_settings())
+
+    assert [item.item_id for item in listings] == ["1"]
+    assert closed is True
+
+
+async def test_parse_search_wraps_new_page_error_and_redacts_proxy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FailingBrowser:
+        async def new_page(self) -> FakePage:
+            raise PlaywrightError("failed socks5://proxyuser:s3cr3t@127.0.0.1:1080")
+
+    @asynccontextmanager
+    async def fake_open_browser(settings: Settings) -> AsyncGenerator[FailingBrowser]:
+        yield FailingBrowser()
+
+    monkeypatch.setattr(scraper, "open_browser", fake_open_browser)
+    settings = make_settings()
+    settings = settings.model_copy(
+        update={"proxy": ProxyConfig.parse("socks5://proxyuser:s3cr3t@127.0.0.1:1080")}
+    )
+
+    with pytest.raises(BrowserError) as exc_info:
+        await parse_search(SEARCH_URL, settings)
+
+    message = str(exc_info.value)
+    assert message.startswith("failed to open browser page:")
+    assert "proxyuser" not in message
+    assert "s3cr3t" not in message

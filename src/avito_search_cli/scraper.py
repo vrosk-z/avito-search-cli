@@ -1,0 +1,235 @@
+"""Fetch Avito search pages and extract listings."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable
+from typing import Literal, Protocol
+
+from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+
+from .browser import open_browser
+from .config import Settings
+from .errors import (
+    BlockedError,
+    BrowserError,
+    HttpStatusError,
+    NavigationError,
+    PageParseError,
+)
+from .models import Listing
+from .parse import (
+    EXTRACT_ITEMS_JS,
+    ITEM_SELECTOR,
+    is_blocked_page,
+    is_challenge_page,
+    is_empty_search_page,
+    listings_from_raw,
+    page_url,
+    validate_search_url,
+)
+
+BODY_TEXT_JS = "() => document.body ? document.body.innerText : ''"
+CHALLENGE_STATUS = 439
+CHALLENGE_POLL_S = 1.0
+
+
+class ResponseLike(Protocol):
+    @property
+    def status(self) -> int: ...
+
+
+class PageLike(Protocol):
+    @property
+    def url(self) -> str: ...
+
+    def goto(
+        self,
+        url: str,
+        *,
+        wait_until: Literal["commit", "domcontentloaded", "load", "networkidle"],
+        timeout: float,
+    ) -> Awaitable[ResponseLike | None]: ...
+
+    def wait_for_selector(self, selector: str, *, timeout: float) -> Awaitable[object]: ...
+
+    def eval_on_selector_all(
+        self, selector: str, expression: str
+    ) -> Awaitable[list[dict[str, str]]]: ...
+
+    def evaluate(self, expression: str) -> Awaitable[str]: ...
+
+    def title(self) -> Awaitable[str]: ...
+
+
+def _reason(settings: Settings, exc: BaseException) -> str:
+    text = str(exc)
+    if settings.proxy is not None:
+        text = settings.proxy.redact(text)
+    return text
+
+
+async def _page_title(page: PageLike, url: str, settings: Settings) -> str:
+    try:
+        return await page.title()
+    except PlaywrightError as exc:
+        raise NavigationError(url, f"failed to read page title: {_reason(settings, exc)}") from exc
+
+
+async def _page_state(page: PageLike, url: str, settings: Settings) -> tuple[str, str]:
+    title = await _page_title(page, url, settings)
+    try:
+        body = await page.evaluate(BODY_TEXT_JS)
+    except PlaywrightError as exc:
+        raise NavigationError(url, f"failed to read page body: {_reason(settings, exc)}") from exc
+    return title, body
+
+
+async def _eval_items(page: PageLike, url: str, settings: Settings) -> list[dict[str, str]]:
+    try:
+        return await page.eval_on_selector_all(ITEM_SELECTOR, EXTRACT_ITEMS_JS)
+    except PlaywrightError as exc:
+        raise NavigationError(url, f"failed to extract listings: {_reason(settings, exc)}") from exc
+
+
+async def _wait_for_challenge_items(
+    page: PageLike, url: str, settings: Settings
+) -> list[dict[str, str]]:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + settings.challenge_timeout_s
+    while True:
+        items_error: PlaywrightError | None = None
+        try:
+            raw = await page.eval_on_selector_all(ITEM_SELECTOR, EXTRACT_ITEMS_JS)
+        except PlaywrightError as exc:
+            items_error = exc
+            raw = []
+        if raw:
+            return raw
+        if items_error is None:
+            state_error: PlaywrightError | None = None
+            title = ""
+            body = ""
+            try:
+                title = await page.title()
+                body = await page.evaluate(BODY_TEXT_JS)
+            except PlaywrightError as exc:
+                state_error = exc
+            if (
+                state_error is None
+                and is_empty_search_page(title, body)
+                and not is_challenge_page(title, body)
+                and not is_blocked_page(title, body)
+            ):
+                return []
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            break
+        await asyncio.sleep(min(CHALLENGE_POLL_S, remaining))
+    title, body = await _page_state(page, url, settings)
+    if is_challenge_page(title, body) or is_blocked_page(title, body):
+        raise BlockedError(url, title)
+    if is_empty_search_page(title, body):
+        return []
+    raise PageParseError(url, title)
+
+
+async def _extract_from_page(page: PageLike, url: str, settings: Settings) -> list[dict[str, str]]:
+    title, body = await _page_state(page, url, settings)
+    if is_challenge_page(title, ""):
+        return await _wait_for_challenge_items(page, url, settings)
+    if is_blocked_page(title, ""):
+        raise BlockedError(url, title)
+    raw = await _eval_items(page, url, settings)
+    if raw:
+        return raw
+    if is_challenge_page(title, body):
+        return await _wait_for_challenge_items(page, url, settings)
+    if is_blocked_page(title, body):
+        raise BlockedError(url, title)
+    if is_empty_search_page(title, body):
+        return []
+    try:
+        await page.wait_for_selector(ITEM_SELECTOR, timeout=settings.selector_timeout_s * 1000)
+    except PlaywrightTimeoutError:
+        # The selector wait is only a hint; extraction below decides if cards arrived.
+        pass
+    except PlaywrightError as exc:
+        raise NavigationError(url, _reason(settings, exc)) from exc
+    raw = await _eval_items(page, url, settings)
+    if raw:
+        return raw
+    title, body = await _page_state(page, url, settings)
+    if is_challenge_page(title, body):
+        return await _wait_for_challenge_items(page, url, settings)
+    if is_blocked_page(title, body):
+        raise BlockedError(url, title)
+    if is_empty_search_page(title, body):
+        return []
+    raise PageParseError(url, title)
+
+
+async def _extract_page(page: PageLike, url: str, settings: Settings) -> list[Listing]:
+    try:
+        response = await page.goto(
+            url, wait_until="domcontentloaded", timeout=settings.timeout_s * 1000
+        )
+    except PlaywrightError as exc:
+        raise NavigationError(url, _reason(settings, exc)) from exc
+    title = ""
+    if response is not None and response.status >= 400:
+        title, body = await _page_state(page, url, settings)
+        if response.status == CHALLENGE_STATUS or is_challenge_page(title, body):
+            raw = await _wait_for_challenge_items(page, url, settings)
+        elif is_blocked_page(title, body):
+            raise BlockedError(url, title)
+        else:
+            raise HttpStatusError(response.status, url)
+    else:
+        raw = await _extract_from_page(page, url, settings)
+    if not raw:
+        return []
+    try:
+        listings = listings_from_raw(raw)
+    except ValueError as exc:
+        if not title:
+            title = await _page_title(page, url, settings)
+        raise PageParseError(url, title, str(exc)) from exc
+    if not listings:
+        if not title:
+            title = await _page_title(page, url, settings)
+        raise PageParseError(url, title)
+    return listings
+
+
+async def scrape_pages(page: PageLike, url: str, settings: Settings) -> list[Listing]:
+    seen: dict[str, Listing] = {}
+    for index in range(1, settings.pages + 1):
+        target = page_url(url, index)
+        listings = await _extract_page(page, target, settings)
+        if not listings:
+            break
+        added = 0
+        for listing in listings:
+            if listing.item_id not in seen:
+                seen[listing.item_id] = listing
+                added += 1
+        if index > 1 and added == 0:
+            break
+        if index < settings.pages and settings.delay_s > 0:
+            await asyncio.sleep(settings.delay_s)
+    return list(seen.values())
+
+
+async def parse_search(url: str, settings: Settings) -> list[Listing]:
+    search_url = validate_search_url(url)
+    async with open_browser(settings) as browser:
+        try:
+            page = await browser.new_page()
+        except PlaywrightError as exc:
+            raise BrowserError(f"failed to open browser page: {_reason(settings, exc)}") from exc
+        try:
+            return await scrape_pages(page, search_url, settings)
+        finally:
+            await page.close()

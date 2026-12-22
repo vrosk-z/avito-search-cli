@@ -7,13 +7,37 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 from camoucore.camoucat.async_api import AsyncCamoufox
-from camoucore.exceptions import InvalidIP, InvalidProxy
+from camoucore.exceptions import (
+    CorruptedDownload,
+    FpgenModelError,
+    InvalidIP,
+    InvalidProxy,
+    LocaleError,
+    MissingRelease,
+    UnsupportedArchitecture,
+    UnsupportedOS,
+    UnsupportedVersion,
+)
 from playwright.async_api import Browser, BrowserContext
+from playwright.async_api import Error as PlaywrightError
 
 from .config import Settings
 from .errors import BrowserError
 
 _HOST_OS = {"Windows": "windows", "Darwin": "macos", "Linux": "linux"}
+_LAUNCH_ERRORS = (
+    CorruptedDownload,
+    FpgenModelError,
+    InvalidIP,
+    InvalidProxy,
+    LocaleError,
+    MissingRelease,
+    OSError,
+    PlaywrightError,
+    UnsupportedArchitecture,
+    UnsupportedOS,
+    UnsupportedVersion,
+)
 
 
 def host_os() -> str:
@@ -42,5 +66,8 @@ async def open_browser(settings: Settings) -> AsyncGenerator[Browser]:
             if isinstance(browser, BrowserContext):
                 raise BrowserError("expected a browser instance, got a persistent context")
             yield browser
-    except (InvalidIP, InvalidProxy) as exc:
-        raise BrowserError(str(exc)) from exc
+    except _LAUNCH_ERRORS as exc:
+        message = str(exc)
+        if settings.proxy is not None:
+            message = settings.proxy.redact(message)
+        raise BrowserError(f"failed to start browser: {message}") from exc

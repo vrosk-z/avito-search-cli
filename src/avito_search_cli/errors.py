@@ -43,9 +43,14 @@ class BlockedError(AvitoError):
 
 
 class PageParseError(AvitoError):
-    """The page loaded but no listings could be extracted from it."""
+    """The page loaded but its listings could not be parsed."""
 
-    def __init__(self, url: str, title: str) -> None:
-        super().__init__(f"no listings found on {url} (page title: {title!r})")
+    def __init__(self, url: str, title: str, reason: str | None = None) -> None:
+        if reason is None:
+            message = f"no listings found on {url} (page title: {title!r})"
+        else:
+            message = f"failed to parse listings on {url} (page title: {title!r}): {reason}"
+        super().__init__(message)
         self.url = url
         self.title = title
+        self.reason = reason

@@ -7,11 +7,11 @@ import asyncio
 import sys
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import TypedDict, Unpack
 
 from pydantic import ValidationError
 
-from .config import Settings
+from .config import ProxyConfig, Settings
 from .errors import AvitoError
 from .output import render_listings, write_output
 from .scraper import parse_search
@@ -19,7 +19,7 @@ from .scraper import parse_search
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="avito-watch-bot",
+        prog="avito-search-cli",
         description="Parse Avito search results with Camoufox headless.",
     )
     parser.add_argument("url", help="Avito search URL")
@@ -73,10 +73,22 @@ def _validation_message(exc: ValidationError) -> str:
     return "; ".join(parts)
 
 
+class _SettingsOverrides(TypedDict, total=False):
+    proxy: ProxyConfig
+    pages: int
+    timeout_s: float
+    delay_s: float
+    challenge_timeout_s: float
+
+
+def _settings_with_defaults(**overrides: Unpack[_SettingsOverrides]) -> Settings:
+    return Settings(**overrides)
+
+
 def _build_settings(args: argparse.Namespace) -> Settings:
-    overrides: dict[str, Any] = {}
+    overrides: _SettingsOverrides = {}
     if args.proxy is not None:
-        overrides["proxy"] = args.proxy
+        overrides["proxy"] = ProxyConfig.parse(args.proxy)
     if args.pages is not None:
         overrides["pages"] = args.pages
     if args.timeout is not None:
@@ -85,7 +97,13 @@ def _build_settings(args: argparse.Namespace) -> Settings:
         overrides["delay_s"] = args.delay
     if args.challenge_timeout is not None:
         overrides["challenge_timeout_s"] = args.challenge_timeout
-    return Settings(**overrides)
+    return _settings_with_defaults(**overrides)
+
+
+def _redact(message: str, settings: Settings) -> str:
+    if settings.proxy is not None:
+        return settings.proxy.redact(message)
+    return message
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -96,14 +114,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ValidationError as exc:
         print(f"error: invalid configuration: {_validation_message(exc)}", file=sys.stderr)
         return 2
+    except ValueError as exc:
+        print(f"error: invalid configuration: {exc}", file=sys.stderr)
+        return 2
     try:
         listings = asyncio.run(parse_search(args.url, settings))
     except AvitoError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        print(f"error: {_redact(str(exc), settings)}", file=sys.stderr)
         return 1
     text = render_listings(listings, args.format)
-    if args.output is not None:
-        write_output(args.output, text)
-    else:
-        sys.stdout.write(text)
+    try:
+        if args.output is not None:
+            write_output(args.output, text)
+        else:
+            sys.stdout.write(text)
+    except OSError as exc:
+        print(f"error: failed to write output: {exc}", file=sys.stderr)
+        return 1
     return 0

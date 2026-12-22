@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from avito_watch_bot.config import ProxyConfig, Settings
+from avito_search_cli.config import ProxyConfig, Settings
 
 
 def test_proxy_parse_http_with_credentials() -> None:
@@ -32,6 +32,18 @@ def test_proxy_parse_ipv6() -> None:
 def test_proxy_repr_hides_password() -> None:
     proxy = ProxyConfig.parse("http://user:secret@proxy.example:8080")
     assert "secret" not in repr(proxy)
+
+
+def test_proxy_redact_hides_credentials_and_encoded_forms() -> None:
+    proxy = ProxyConfig.parse("http://proxyuser:p%40ss@proxy.example:8080")
+    text = "failed http://proxyuser:p%40ss@proxy.example:8080 with proxyuser:p@ss"
+
+    redacted = proxy.redact(text)
+
+    assert "proxyuser" not in redacted
+    assert "p@ss" not in redacted
+    assert "p%40ss" not in redacted
+    assert redacted == "failed http://***:***@proxy.example:8080 with ***:***"
 
 
 @pytest.mark.parametrize(
@@ -68,3 +80,16 @@ def test_settings_rejects_invalid_proxy(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setenv("AVITO_PROXY", "ftp://user:secret@proxy.example:21")
     with pytest.raises(ValidationError):
         Settings()
+
+
+def test_settings_accepts_empty_proxy_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AVITO_PROXY", "")
+    assert Settings().proxy is None
+
+
+@pytest.mark.parametrize("value", [float("inf"), float("-inf"), float("nan")])
+def test_settings_rejects_non_finite_timeouts(value: float) -> None:
+    with pytest.raises(ValidationError):
+        Settings(timeout_s=value)
+    with pytest.raises(ValidationError):
+        Settings(delay_s=value)

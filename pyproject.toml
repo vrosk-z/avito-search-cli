@@ -1,5 +1,5 @@
 [project]
-name = "avito-watch-bot"
+name = "avito-search-cli"
 version = "0.2.0"
 description = "Avito search parser CLI using Camoufox headless"
 readme = "README.md"
@@ -14,7 +14,7 @@ dependencies = [
 ]
 
 [project.scripts]
-avito-watch-bot = "avito_watch_bot.cli:main"
+avito-search-cli = "avito_search_cli.cli:main"
 
 [build-system]
 requires = ["hatchling"]

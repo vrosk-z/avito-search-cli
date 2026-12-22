@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import pytest
 
-from avito_watch_bot.errors import InvalidUrlError
-from avito_watch_bot.parse import (
+from avito_search_cli.errors import InvalidUrlError
+from avito_search_cli.models import ParsedPrice
+from avito_search_cli.parse import (
     extract_item_id,
     is_blocked_page,
     is_challenge_page,
@@ -17,21 +18,79 @@ from avito_watch_bot.parse import (
 HREF = "/moskva/telefony/iphone_17_256_gb_sim_esim_7789350181?context=test"
 
 
-def test_parse_price_accepts_avito_formats() -> None:
-    assert parse_price("55 000 ₽") == 55000
-    assert parse_price("55\u00a0000\u00a0₽") == 55000
-    assert parse_price("55000") == 55000
-    assert parse_price("от 1 000 ₽") == 1000
-    assert parse_price("1 200 руб.") == 1200
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("55 000 ₽", ParsedPrice(55000)),
+        ("55\u00a0000\u00a0₽", ParsedPrice(55000)),
+        ("55000", ParsedPrice(55000)),
+        ("1 200 руб.", ParsedPrice(1200)),
+        ("1 200 р.", ParsedPrice(1200)),
+        ("Цена: 55 000 ₽", ParsedPrice(55000)),
+        ("от 1 000 ₽", ParsedPrice(1000, is_from=True)),
+        ("от1 000 ₽", ParsedPrice(1000, is_from=True)),
+        ("от 1,2 млн ₽", ParsedPrice(1_200_000, is_from=True)),
+        ("1,2 млн ₽", ParsedPrice(1_200_000)),
+        ("1.2 млн ₽", ParsedPrice(1_200_000)),
+        ("1,2 млн. руб.", ParsedPrice(1_200_000)),
+        ("2 млн ₽", ParsedPrice(2_000_000)),
+        ("2,5 тыс. ₽", ParsedPrice(2500)),
+        ("2,5к ₽", ParsedPrice(2500)),
+        ("25 тысяч рублей", ParsedPrice(25_000)),
+        ("3 млрд ₽", ParsedPrice(3_000_000_000)),
+        ("1 200 ₽/мес", ParsedPrice(1200, unit="month")),
+        ("1 200 руб. в месяц", ParsedPrice(1200, unit="month")),
+        ("1 200 ₽ за месяц", ParsedPrice(1200, unit="month")),
+        ("500 ₽/сутки", ParsedPrice(500, unit="day")),
+        ("300 ₽ в час", ParsedPrice(300, unit="hour")),
+        ("100 ₽/кг", ParsedPrice(100, unit="kg")),
+        ("15 000 ₽ за шт.", ParsedPrice(15_000, unit="item")),
+        ("15 000 ₽ за штуку", ParsedPrice(15_000, unit="item")),
+        ("50 ₽/км", ParsedPrice(50, unit="km")),
+        ("10 000 ₽ в неделю", ParsedPrice(10_000, unit="week")),
+        ("120 000 ₽ в год", ParsedPrice(120_000, unit="year")),
+        ("55 000 ₽, возможен торг", ParsedPrice(55_000)),
+        ("55 000 ₽ (торг)", ParsedPrice(55_000)),
+        ("55 000 ₽ - торг", ParsedPrice(55_000)),
+        ("от 1 200 ₽/мес", ParsedPrice(1200, is_from=True, unit="month")),
+        ("Бесплатно", ParsedPrice(0)),
+        ("бесплатно", ParsedPrice(0)),
+        ("0 ₽", ParsedPrice(0)),
+        ("100,5 ₽", ParsedPrice(101)),
+    ],
+)
+def test_parse_price_normalizes_russian_formats(value: str, expected: ParsedPrice) -> None:
+    assert parse_price(value) == expected
 
 
-def test_parse_price_returns_none_when_not_listed() -> None:
-    assert parse_price("Цена не указана") is None
-    assert parse_price("") is None
-    assert parse_price(None) is None
+@pytest.mark.parametrize(
+    "value",
+    [
+        "",
+        None,
+        "Цена не указана",
+        "Цена не указана.",
+        "Договорная",
+        "Цена договорная",
+        "Договорная (торг)",
+        "Нет цены",
+        "Обмен",
+        "Возможен обмен",
+        "Торг",
+        "По договорённости",
+        "Уточняйте",
+        "Цена по запросу",
+        "Без цены",
+    ],
+)
+def test_parse_price_returns_none_for_missing_price(value: str | None) -> None:
+    assert parse_price(value) == ParsedPrice(None)
 
 
-@pytest.mark.parametrize("value", ["1,2 млн ₽", "12.5", "договорная"])
+@pytest.mark.parametrize(
+    "value",
+    ["1,2,3 млн ₽", "1 2", "abc", "1 000 ₽/мес2", "10 00 ₽", "договорная 1000", "до 5 000 ₽"],
+)
 def test_parse_price_rejects_unknown_formats(value: str) -> None:
     with pytest.raises(ValueError):
         parse_price(value)
@@ -40,6 +99,7 @@ def test_parse_price_rejects_unknown_formats(value: str) -> None:
 def test_extract_item_id() -> None:
     assert extract_item_id(HREF) == "7789350181"
     assert extract_item_id("/category/item_987654321?slocation=1") == "987654321"
+    assert extract_item_id("/moskva/telefony/iphone_7789350181?context=_999") == "7789350181"
     assert extract_item_id("/category/telefony") is None
     assert extract_item_id("") is None
 
@@ -64,12 +124,49 @@ def test_listings_from_raw_skips_broken_and_duplicates() -> None:
     first = listings[0]
     assert first.title == "iPhone 17"
     assert first.price == 55000
+    assert first.price_is_from is False
+    assert first.price_unit is None
     assert first.url == f"https://www.avito.ru{HREF}"
     assert listings[1].price is None
 
 
+def test_listings_from_raw_keeps_price_flags_and_units() -> None:
+    raw = [
+        {
+            "item_id": "1",
+            "title": "Аренда",
+            "href": "/moskva/item_1",
+            "price": "от 1,2 млн ₽/мес",
+        }
+    ]
+
+    listings = listings_from_raw(raw)
+
+    assert listings[0].price == 1_200_000
+    assert listings[0].price_is_from is True
+    assert listings[0].price_unit == "month"
+
+
+def test_listings_from_raw_rejects_external_links() -> None:
+    raw = [
+        {"item_id": "1", "title": "External", "href": "https://evil.example/item_1", "price": "1"},
+        {"item_id": "2", "title": "Protocol", "href": "//evil.example/item_2", "price": "1"},
+        {
+            "item_id": "3",
+            "title": "Avito absolute",
+            "href": "http://www.avito.ru/moskva/item_3",
+            "price": "1",
+        },
+    ]
+
+    listings = listings_from_raw(raw)
+
+    assert [item.item_id for item in listings] == ["3"]
+    assert listings[0].url == "https://www.avito.ru/moskva/item_3"
+
+
 def test_listings_from_raw_reports_bad_price() -> None:
-    raw = [{"item_id": "1", "title": "Item", "href": "/moskva/item_1", "price": "1,2 млн ₽"}]
+    raw = [{"item_id": "1", "title": "Item", "href": "/moskva/item_1", "price": "непонятно"}]
     with pytest.raises(ValueError, match="item 1"):
         listings_from_raw(raw)
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, quote_plus, unquote, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -56,6 +56,21 @@ class ProxyConfig(BaseModel):
             data["password"] = self.password.get_secret_value()
         return data
 
+    def redact(self, text: str) -> str:
+        """Replace proxy credentials and their URL-encoded forms in text."""
+        secrets: list[str] = []
+        if self.username:
+            secrets.extend(
+                (self.username, quote(self.username, safe=""), quote_plus(self.username))
+            )
+        if self.password is not None:
+            password = self.password.get_secret_value()
+            if password:
+                secrets.extend((password, quote(password, safe=""), quote_plus(password)))
+        for secret in sorted(set(secrets), key=len, reverse=True):
+            text = text.replace(secret, "***")
+        return text
+
 
 class Settings(BaseSettings):
     """Runtime settings; CLI flags override environment values."""
@@ -65,6 +80,7 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
+        allow_inf_nan=False,
     )
 
     proxy: ProxyConfig | None = None

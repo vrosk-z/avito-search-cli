@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from avito_watch_bot.browser import open_browser
-from avito_watch_bot.config import Settings
-from avito_watch_bot.scraper import scrape_pages
+from avito_search_cli.browser import open_browser
+from avito_search_cli.config import Settings
+from avito_search_cli.scraper import scrape_pages
 
 pytestmark = pytest.mark.integration
 
@@ -50,6 +50,8 @@ async def test_camoufox_headless_extracts_local_page() -> None:
         assert [item.item_id for item in listings] == ["7789350181", "7991366385"]
         assert listings[0].title == "iPhone 17, 256 ГБ, SIM + eSIM"
         assert listings[0].price == 55000
+        assert listings[0].price_is_from is False
+        assert listings[0].price_unit is None
         assert listings[1].price is None
     finally:
         server.shutdown()

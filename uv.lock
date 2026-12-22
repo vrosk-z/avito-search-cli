@@ -34,7 +34,7 @@ wheels = [
 ]
 
 [[package]]
-name = "avito-watch-bot"
+name = "avito-search-cli"
 version = "0.2.0"
 source = { editable = "." }
 dependencies = [
