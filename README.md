@@ -4,7 +4,7 @@ Stateless CLI parser for Avito search result pages. Loads pages with Camoufox in
 
 ## Features
 
-- Parses Avito search URLs across `1..100` pages via the `p` query parameter
+- Parses Avito search URLs from page `1` through `100` via the `p` query parameter; `--pages-from` sets the starting page
 - Normalizes Russian price texts: thousands separators, `₽`/`руб.`/`р.`, `от`, `до`, ranges, `млн`/`млрд`/`тыс`/`к`, `договорная`/`обмен`/`цена не указана`, `бесплатно`, trailing `за всё`, and per-unit suffixes such as `/мес`, `в сутки`, `в час`, `/кг`, `за шт.`, `за погонный метр`, `за м²`, `/куб.м`
 - Preserves the original price text in `price_raw`; an unrecognized price keeps the listing and adds a `price` error instead of aborting the run
 - Deduplicates listings by numeric Avito item id and stops on empty pages or pages with no new items
@@ -36,6 +36,7 @@ uv run camoucat fetch
 ```bash
 uv run avito-search-cli "https://www.avito.ru/moskva?q=iphone"
 uv run avito-search-cli "https://www.avito.ru/moskva?q=iphone" --pages 2 --json
+uv run avito-search-cli "https://www.avito.ru/moskva?q=iphone" --pages 2 --pages-from 5 --json
 uv run avito-search-cli "https://www.avito.ru/moskva?q=iphone" --json --output listings.json
 uv run avito-search-cli "https://www.avito.ru/moskva?q=iphone" \
   --proxy "socks5://user:password@proxy.example:1080"
@@ -47,6 +48,7 @@ uv run avito-search-cli "https://www.avito.ru/moskva?q=iphone" \
 | --- | --- | --- |
 | `url` | required | Avito search URL (`avito.ru` or subdomain; HTTP normalized to HTTPS) |
 | `--pages N` | `1` | Pages to fetch (`1..100`) |
+| `--pages-from N` | URL `p` or `1` | First page number (`1..100`); overrides `p` in URL |
 | `--proxy URL` | none | Proxy URL (overrides `AVITO_PROXY`) |
 | `--plain` | yes | One line per listing and one `error:` line per error |
 | `--json` | no | JSON document with `requested_pages`, `stop_reason`, `pages`, and `errors` |
@@ -71,6 +73,7 @@ Also read from `.env`. CLI flags take precedence.
 | --- | --- | --- |
 | `AVITO_PROXY` | empty | Proxy URL |
 | `AVITO_PAGES` | `1` | Pages to fetch |
+| `AVITO_PAGES_FROM` | unset | First page number; overrides `p` in URL |
 | `AVITO_TIMEOUT_S` | `60` | Navigation timeout |
 | `AVITO_SELECTOR_TIMEOUT_S` | `15` | Wait for listing cards |
 | `AVITO_CHALLENGE_TIMEOUT_S` | `60` | Browser check timeout |
@@ -192,10 +195,12 @@ A response with errors has the same envelope:
 
 Top-level fields:
 
-- `requested_pages`: value passed to `--pages`
+- `requested_pages`: number of pages requested via `--pages`
 - `stop_reason`: `completed`, `empty`, `repeated`, `page_error`, or `fatal`
-- `pages`: fetched pages in order, each with `page`, `url`, `status` (`ok`, `empty`, `repeated`, or `error`), and `listings`
+- `pages`: fetched pages in order, each with the actual Avito `page` number, `url`, `status` (`ok`, `empty`, `repeated`, or `error`), and `listings`
 - `errors`: price, page, and fatal errors
+
+`--pages 3 --pages-from 5` fetches pages 5, 6, and 7, and the `page` fields in `pages` are 5, 6, and 7. Without `--pages-from`, the starting page comes from `p` in the URL, or `1` when absent.
 
 Each listing appears only on the first page where it was found; duplicates on later pages are dropped. A terminal empty, repeated, or failed page is still included in `pages` with empty `listings`. If 100 pages are requested but only 60 exist, page 61 is reported as `empty`, `stop_reason` is `empty`, `pages` contains 61 entries (60 `ok` and one `empty`), `errors` is empty, and the exit code is `0`.
 

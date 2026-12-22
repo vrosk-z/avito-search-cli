@@ -36,6 +36,7 @@ from .parse import (
     is_challenge_page,
     is_empty_search_page,
     listings_from_raw,
+    page_start,
     page_url,
     validate_search_url,
 )
@@ -260,18 +261,20 @@ async def scrape_pages(page: PageLike, url: str, settings: Settings) -> SearchRe
     pages: list[PageResult] = []
     errors: list[ScrapeError] = []
     stop_reason: StopReason = "completed"
-    for index in range(1, settings.pages + 1):
-        target = page_url(url, index)
+    first_page = page_start(url, settings.pages_from)
+    for offset in range(settings.pages):
+        page_number = first_page + offset
+        target = page_url(url, offset + 1, start_page=first_page)
         try:
             listings, price_errors = await _extract_page_with_retries(page, target, settings)
         except AvitoError as exc:
-            errors.append(PageError(page=index, url=target, message=str(exc)))
-            pages.append(PageResult(page=index, url=target, status="error", listings=()))
+            errors.append(PageError(page=page_number, url=target, message=str(exc)))
+            pages.append(PageResult(page=page_number, url=target, status="error", listings=()))
             stop_reason = "page_error"
             break
         errors.extend(price_errors)
         if not listings:
-            pages.append(PageResult(page=index, url=target, status="empty", listings=()))
+            pages.append(PageResult(page=page_number, url=target, status="empty", listings=()))
             stop_reason = "empty"
             break
         new_listings: list[Listing] = []
@@ -279,19 +282,19 @@ async def scrape_pages(page: PageLike, url: str, settings: Settings) -> SearchRe
             if listing.item_id not in seen:
                 seen[listing.item_id] = listing
                 new_listings.append(listing)
-        if index > 1 and not new_listings:
-            pages.append(PageResult(page=index, url=target, status="repeated", listings=()))
+        if offset > 0 and not new_listings:
+            pages.append(PageResult(page=page_number, url=target, status="repeated", listings=()))
             stop_reason = "repeated"
             break
         pages.append(
             PageResult(
-                page=index,
+                page=page_number,
                 url=target,
                 status="ok",
                 listings=tuple(new_listings),
             )
         )
-        if index < settings.pages and settings.delay_s > 0:
+        if offset + 1 < settings.pages and settings.delay_s > 0:
             await asyncio.sleep(settings.delay_s)
     return SearchResult(
         pages=tuple(pages),

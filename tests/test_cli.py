@@ -372,6 +372,14 @@ def test_cli_rejects_non_finite_timeout(value: str, capsys: pytest.CaptureFixtur
     assert "invalid configuration" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("value", ["0", "101"])
+def test_cli_rejects_invalid_pages_from(value: str, capsys: pytest.CaptureFixture[str]) -> None:
+    code = cli.main([SEARCH_URL, "--pages-from", value])
+
+    assert code == 2
+    assert "invalid configuration" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("value", ["inf", "-inf", "nan"])
 def test_cli_rejects_non_finite_backoff(value: str, capsys: pytest.CaptureFixture[str]) -> None:
     code = cli.main([SEARCH_URL, f"--backoff={value}"])
@@ -449,6 +457,8 @@ def test_cli_passes_flags_to_settings(monkeypatch: pytest.MonkeyPatch) -> None:
             SEARCH_URL,
             "--pages",
             "2",
+            "--pages-from",
+            "3",
             "--timeout",
             "30",
             "--delay",
@@ -476,6 +486,7 @@ def test_cli_passes_flags_to_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     settings = seen["settings"]
     assert isinstance(settings, Settings)
     assert settings.pages == 2
+    assert settings.pages_from == 3
     assert settings.timeout_s == 30
     assert settings.delay_s == 0.5
     assert settings.challenge_timeout_s == 45

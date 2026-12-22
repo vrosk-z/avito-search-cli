@@ -114,6 +114,7 @@ class ChallengeToEmptyPage(FakePage):
 def make_settings(
     *,
     pages: int = 1,
+    pages_from: int | None = None,
     challenge_timeout: float = 5.0,
     retries: int = 0,
     retry_backoff_s: float = 0.0,
@@ -123,6 +124,7 @@ def make_settings(
 ) -> Settings:
     return Settings(
         pages=pages,
+        pages_from=pages_from,
         delay_s=0,
         timeout_s=5,
         selector_timeout_s=1,
@@ -214,6 +216,51 @@ async def test_stops_on_empty_page() -> None:
     assert result.stop_reason == "empty"
     assert result.requested_pages == 3
     assert page.visited == [SEARCH_URL, PAGE2_URL]
+
+
+async def test_starts_from_pages_from_and_numbers_pages() -> None:
+    page = FakePage(
+        {
+            f"{SEARCH_URL}&p=5": {"items": [card("5")]},
+            f"{SEARCH_URL}&p=6": {"items": [card("6")]},
+        }
+    )
+
+    result = await scrape(page, make_settings(pages=2, pages_from=5))
+
+    assert [item.item_id for item in result.listings] == ["5", "6"]
+    assert [(p.page, p.status) for p in result.pages] == [(5, "ok"), (6, "ok")]
+    assert result.requested_pages == 2
+    assert result.stop_reason == "completed"
+    assert page.visited == [f"{SEARCH_URL}&p=5", f"{SEARCH_URL}&p=6"]
+
+
+async def test_pages_from_overrides_url_page_parameter() -> None:
+    base = f"{SEARCH_URL}&p=9"
+    page = FakePage({f"{SEARCH_URL}&p=3": {"items": [card("3")]}})
+
+    result = await scrape_pages(page, base, make_settings(pages=1, pages_from=3))
+
+    assert [(p.page, p.status) for p in result.pages] == [(3, "ok")]
+    assert result.pages[0].url == f"{SEARCH_URL}&p=3"
+
+
+async def test_page_error_uses_actual_page_number_with_pages_from() -> None:
+    page = FakePage(
+        {
+            f"{SEARCH_URL}&p=5": {"items": [card("5")]},
+            f"{SEARCH_URL}&p=6": {"status": 500, "items": []},
+        }
+    )
+
+    result = await scrape(page, make_settings(pages=2, pages_from=5))
+
+    assert [(p.page, p.status) for p in result.pages] == [(5, "ok"), (6, "error")]
+    error = result.errors[0]
+    assert isinstance(error, PageError)
+    assert error.page == 6
+    assert error.url == f"{SEARCH_URL}&p=6"
+    assert result.stop_reason == "page_error"
 
 
 async def test_empty_search_returns_empty() -> None:

@@ -443,21 +443,33 @@ def validate_search_url(url: str) -> str:
     return urlunsplit(("https", host, parsed.path or "/", parsed.query, ""))
 
 
-def page_url(base_url: str, page: int) -> str:
+def page_start(base_url: str, override: int | None = None) -> int:
+    if override is not None:
+        if override < 1:
+            raise ValueError("start page must be at least 1")
+        return override
+    start = 1
+    parsed = urlsplit(base_url)
+    for part in parsed.query.split("&"):
+        key, _, value = part.partition("=")
+        if key == "p" and value.isdigit() and int(value) > 0:
+            start = int(value)
+    return start
+
+
+def page_url(base_url: str, page: int, *, start_page: int | None = None) -> str:
     if page < 1:
         raise ValueError("page must be at least 1")
     parsed = urlsplit(base_url)
-    parts = [part for part in parsed.query.split("&") if part]
-    start = 1
     kept: list[str] = []
-    for part in parts:
-        key, _, value = part.partition("=")
+    for part in parsed.query.split("&"):
+        if not part:
+            continue
+        key, _, _ = part.partition("=")
         if key == "p":
-            if value.isdigit() and int(value) > 0:
-                start = int(value)
             continue
         kept.append(part)
-    target = start + page - 1
+    target = page_start(base_url, start_page) + page - 1
     if target > 1:
         kept.append(f"p={target}")
     return urlunsplit((parsed.scheme, parsed.netloc, parsed.path or "/", "&".join(kept), ""))

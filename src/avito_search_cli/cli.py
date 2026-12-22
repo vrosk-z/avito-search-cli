@@ -43,6 +43,13 @@ def build_parser() -> _ArgumentParser:
         "--pages", type=int, default=None, metavar="N", help="pages to fetch (default: 1)"
     )
     parser.add_argument(
+        "--pages-from",
+        type=int,
+        default=None,
+        metavar="N",
+        help="first page number; overrides p in URL (default: URL p or 1)",
+    )
+    parser.add_argument(
         "--proxy",
         default=None,
         metavar="URL",
@@ -144,6 +151,7 @@ def _validation_message(exc: ValidationError) -> str:
 class _SettingsOverrides(TypedDict, total=False):
     proxy: ProxyConfig
     pages: int
+    pages_from: int
     timeout_s: float
     delay_s: float
     challenge_timeout_s: float
@@ -165,6 +173,8 @@ def _build_settings(args: argparse.Namespace) -> Settings:
         overrides["proxy"] = ProxyConfig.parse(args.proxy)
     if args.pages is not None:
         overrides["pages"] = args.pages
+    if args.pages_from is not None:
+        overrides["pages_from"] = args.pages_from
     if args.timeout is not None:
         overrides["timeout_s"] = args.timeout
     if args.delay is not None:

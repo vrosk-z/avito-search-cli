@@ -85,6 +85,7 @@ class Settings(BaseSettings):
 
     proxy: ProxyConfig | None = None
     pages: int = Field(default=1, ge=1, le=100)
+    pages_from: int | None = Field(default=None, ge=1, le=100)
     timeout_s: float = Field(default=60.0, gt=0)
     selector_timeout_s: float = Field(default=15.0, gt=0)
     challenge_timeout_s: float = Field(default=60.0, gt=0)

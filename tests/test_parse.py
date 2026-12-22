@@ -10,6 +10,7 @@ from avito_search_cli.parse import (
     is_challenge_page,
     is_empty_search_page,
     listings_from_raw,
+    page_start,
     page_url,
     parse_price,
     validate_search_url,
@@ -324,6 +325,9 @@ def test_validate_search_url_rejects(url: str) -> None:
 
 def test_page_url() -> None:
     base = "https://www.avito.ru/moskva?q=iphone"
+    assert page_start(base) == 1
+    assert page_start("https://www.avito.ru/moskva?p=3&q=iphone") == 3
+    assert page_start("https://www.avito.ru/moskva?p=3&q=iphone", override=7) == 7
     assert page_url(base, 1) == base
     assert page_url(base, 2) == "https://www.avito.ru/moskva?q=iphone&p=2"
     assert (
@@ -334,8 +338,16 @@ def test_page_url() -> None:
         page_url("https://www.avito.ru/moskva?p=3&q=iphone", 2)
         == "https://www.avito.ru/moskva?q=iphone&p=4"
     )
+    assert page_url(base, 1, start_page=5) == "https://www.avito.ru/moskva?q=iphone&p=5"
+    assert page_url(base, 2, start_page=5) == "https://www.avito.ru/moskva?q=iphone&p=6"
+    assert (
+        page_url("https://www.avito.ru/moskva?p=3&q=iphone", 1, start_page=5)
+        == "https://www.avito.ru/moskva?q=iphone&p=5"
+    )
     with pytest.raises(ValueError):
         page_url(base, 0)
+    with pytest.raises(ValueError):
+        page_start(base, override=0)
 
 
 def test_page_state_markers() -> None:

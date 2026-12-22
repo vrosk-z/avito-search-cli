@@ -10,6 +10,7 @@ def _isolated_settings_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> N
     for name in (
         "AVITO_PROXY",
         "AVITO_PAGES",
+        "AVITO_PAGES_FROM",
         "AVITO_TIMEOUT_S",
         "AVITO_SELECTOR_TIMEOUT_S",
         "AVITO_CHALLENGE_TIMEOUT_S",
