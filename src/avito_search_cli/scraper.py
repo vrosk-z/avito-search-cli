@@ -193,7 +193,11 @@ async def _extract_page(
     title = ""
     if response is not None and response.status >= 400:
         title, body = await _page_state(page, url, settings)
-        if response.status == CHALLENGE_STATUS or is_challenge_page(title, body):
+        if response.status == CHALLENGE_STATUS or is_challenge_page(title, ""):
+            raw = await _wait_for_challenge_items(page, url, settings)
+        elif is_blocked_page(title, ""):
+            raise BlockedError(url, title)
+        elif is_challenge_page(title, body):
             raw = await _wait_for_challenge_items(page, url, settings)
         elif is_blocked_page(title, body):
             raise BlockedError(url, title)

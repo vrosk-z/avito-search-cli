@@ -39,6 +39,7 @@ _CURRENCY_RE = re.compile(
     r"(?<![а-яa-z])(?:₽|руб(?:лей|ль|ля|\.)?|р\.?|rub\.?)(?![а-яa-z])",
     re.IGNORECASE,
 )
+_TRAILING_TOTAL_RE = re.compile(r"\s*(?:/|за)\s*(?:все|комплект)\s*$")
 _NUMBER_PATTERN = r"(?:\d{1,3}(?: \d{3})+|\d+)(?:[.,]\d+)?"
 _MULTIPLIER_PATTERN = (
     r"(?:млн\.?|миллион(?:а|ов|ы)?|млрд\.?|миллиард(?:а|ов|ы)?"
@@ -177,6 +178,7 @@ def parse_price(value: str | None) -> ParsedPrice:
 
     text = _HAGGLING_RE.sub("", text).strip()
     text = _WHITESPACE_RE.sub(" ", _CURRENCY_RE.sub(" ", text)).strip()
+    text = _TRAILING_TOTAL_RE.sub("", text).strip()
     text, unit = _extract_unit(text)
     text = text.strip(" .;!")
     range_match = _RANGE_RE.fullmatch(text)

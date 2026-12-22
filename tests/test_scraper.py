@@ -290,6 +290,27 @@ async def test_http_403_block_page_collects_blocked_error() -> None:
     assert "blocked" in error.message.lower()
 
 
+async def test_http_403_ip_block_with_challenge_body_does_not_wait_challenge() -> None:
+    page = FakePage(
+        {
+            SEARCH_URL: {
+                "status": 403,
+                "items": [],
+                "title": "Доступ ограничен: проблема с IP",
+                "body": "Нужна небольшая проверка браузера",
+            }
+        }
+    )
+
+    result = await scrape(page, make_settings(challenge_timeout=0.05))
+
+    assert len(result.errors) == 1
+    error = result.errors[0]
+    assert isinstance(error, PageError)
+    assert "blocked" in error.message.lower()
+    assert page.eval_calls == 0
+
+
 async def test_unknown_page_collects_parse_error() -> None:
     page = FakePage({SEARCH_URL: {"items": [], "title": "Avito", "body": "something else"}})
 

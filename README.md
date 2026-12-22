@@ -5,7 +5,7 @@ Stateless CLI parser for Avito search result pages. Loads pages with Camoufox in
 ## Features
 
 - Parses Avito search URLs across `1..100` pages via the `p` query parameter
-- Normalizes Russian price texts: thousands separators, `₽`/`руб.`/`р.`, `от`, `до`, ranges, `млн`/`млрд`/`тыс`/`к`, `договорная`/`обмен`/`цена не указана`, `бесплатно`, and per-unit suffixes such as `/мес`, `в сутки`, `в час`, `/кг`, `за шт.`, `за погонный метр`, `за м²`, `/куб.м`
+- Normalizes Russian price texts: thousands separators, `₽`/`руб.`/`р.`, `от`, `до`, ranges, `млн`/`млрд`/`тыс`/`к`, `договорная`/`обмен`/`цена не указана`, `бесплатно`, trailing `за всё`, and per-unit suffixes such as `/мес`, `в сутки`, `в час`, `/кг`, `за шт.`, `за погонный метр`, `за м²`, `/куб.м`
 - Preserves the original price text in `price_raw`; an unrecognized price keeps the listing and adds a `price` error instead of aborting the run
 - Deduplicates listings by numeric Avito item id and stops on empty pages or pages with no new items
 - Returns per-page listings together with `requested_pages` and `stop_reason`; fewer pages than requested stop cleanly with exit code `0`
@@ -187,6 +187,7 @@ Error objects have one of three shapes:
 - `от 1 000 до 5 000 ₽` or `1 000-5 000 ₽`: `price_min = 1000`, `price_max = 5000`
 - `договорная`, `обмен`, `торг`, `цена не указана`: `price_min = null`, `price_max = null`, source kept in `price_raw`
 - `бесплатно`: `price_min = 0`, `price_max = 0`
+- trailing `за всё` or `за комплект` is treated as a total marker and removed without setting `price_unit`
 - `price_unit` is one of `year`, `month`, `week`, `day`, `hour`, `kg`, `km`, `item`, `linear_meter`, `square_meter`, `cubic_meter`, or `null`
 - fractional rubles are rounded half up
 - `price_raw` keeps the visible price text from the listing card (for example `77 000 ₽` with non-breaking spaces), falling back to the meta price content when the visible text is empty
