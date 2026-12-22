@@ -8,31 +8,44 @@ import pytest
 from avito_search_cli import cli
 from avito_search_cli.config import Settings
 from avito_search_cli.errors import InvalidUrlError
-from avito_search_cli.models import Listing
+from avito_search_cli.models import Listing, PageError, PriceError, SearchResult
 
 SEARCH_URL = "https://www.avito.ru/moskva?q=iphone"
-LISTINGS = [
+LISTINGS = (
     Listing(
         item_id="1",
         title="iPhone 17",
-        price=55000,
+        price_min=55000,
+        price_max=55000,
+        price_unit=None,
+        price_raw="55 000 ₽",
         url="https://www.avito.ru/moskva/item_1",
     ),
     Listing(
         item_id="2",
         title="iPhone 14",
-        price=None,
+        price_min=None,
+        price_max=None,
+        price_unit=None,
+        price_raw="Цена не указана",
         url="https://www.avito.ru/moskva/item_2",
     ),
-]
+)
 
 
-def test_cli_json_output(
+def make_result(
+    listings: tuple[Listing, ...] = LISTINGS,
+    errors: tuple[PriceError | PageError, ...] = (),
+) -> SearchResult:
+    return SearchResult(listings, errors)
+
+
+def test_cli_plain_output(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    async def fake_parse_search(url: str, settings: object) -> list[Listing]:
+    async def fake_parse_search(url: str, settings: object) -> SearchResult:
         assert url == SEARCH_URL
-        return LISTINGS
+        return make_result()
 
     monkeypatch.setattr(cli, "parse_search", fake_parse_search)
 
@@ -40,96 +53,188 @@ def test_cli_json_output(
 
     assert code == 0
     captured = capsys.readouterr()
-    assert json.loads(captured.out) == [
+    assert captured.out == (
+        "1\t55000\tiPhone 17\thttps://www.avito.ru/moskva/item_1\n"
+        "2\tЦена не указана\tiPhone 14\thttps://www.avito.ru/moskva/item_2\n"
+    )
+    assert captured.err == ""
+
+
+def test_cli_plain_flag_is_accepted(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    async def fake_parse_search(url: str, settings: object) -> SearchResult:
+        return make_result()
+
+    monkeypatch.setattr(cli, "parse_search", fake_parse_search)
+
+    code = cli.main([SEARCH_URL, "--plain"])
+
+    assert code == 0
+    assert "iPhone 17" in capsys.readouterr().out
+
+
+def test_cli_json_output(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    async def fake_parse_search(url: str, settings: object) -> SearchResult:
+        return make_result()
+
+    monkeypatch.setattr(cli, "parse_search", fake_parse_search)
+
+    code = cli.main([SEARCH_URL, "--json"])
+
+    assert code == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == {
+        "listings": [
+            {
+                "item_id": "1",
+                "title": "iPhone 17",
+                "price_min": 55000,
+                "price_max": 55000,
+                "price_unit": None,
+                "price_raw": "55 000 ₽",
+                "url": "https://www.avito.ru/moskva/item_1",
+            },
+            {
+                "item_id": "2",
+                "title": "iPhone 14",
+                "price_min": None,
+                "price_max": None,
+                "price_unit": None,
+                "price_raw": "Цена не указана",
+                "url": "https://www.avito.ru/moskva/item_2",
+            },
+        ],
+        "errors": [],
+    }
+    assert captured.err == ""
+
+
+def test_cli_json_partial_result_with_errors_exits_one(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    errors = (
+        PriceError(
+            item_id="1",
+            url="https://www.avito.ru/moskva/item_1",
+            message="unrecognized price format: 'x'",
+        ),
+        PageError(page=2, url="https://www.avito.ru/moskva?p=2", message="HTTP 500"),
+    )
+
+    async def fake_parse_search(url: str, settings: object) -> SearchResult:
+        return make_result((LISTINGS[0],), errors)
+
+    monkeypatch.setattr(cli, "parse_search", fake_parse_search)
+
+    code = cli.main([SEARCH_URL, "--json"])
+
+    assert code == 1
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    assert [listing["item_id"] for listing in payload["listings"]] == ["1"]
+    assert payload["errors"] == [
         {
+            "type": "price",
             "item_id": "1",
-            "title": "iPhone 17",
-            "price": 55000,
-            "price_is_from": False,
-            "price_unit": None,
             "url": "https://www.avito.ru/moskva/item_1",
+            "message": "unrecognized price format: 'x'",
         },
         {
-            "item_id": "2",
-            "title": "iPhone 14",
-            "price": None,
-            "price_is_from": False,
-            "price_unit": None,
-            "url": "https://www.avito.ru/moskva/item_2",
+            "type": "page",
+            "page": 2,
+            "url": "https://www.avito.ru/moskva?p=2",
+            "message": "HTTP 500",
         },
     ]
     assert captured.err == ""
 
 
-def test_cli_json_includes_price_flags(
+def test_cli_plain_partial_result_with_errors_exits_one(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    listing = Listing(
-        item_id="3",
-        title="Аренда",
-        price=1_200_000,
-        url="https://www.avito.ru/moskva/item_3",
-        price_is_from=True,
-        price_unit="month",
-    )
+    error = PageError(page=2, url="https://www.avito.ru/moskva?p=2", message="HTTP 500")
 
-    async def fake_parse_search(url: str, settings: object) -> list[Listing]:
-        return [listing]
+    async def fake_parse_search(url: str, settings: object) -> SearchResult:
+        return make_result((LISTINGS[0],), (error,))
 
     monkeypatch.setattr(cli, "parse_search", fake_parse_search)
 
     code = cli.main([SEARCH_URL])
 
-    assert code == 0
-    assert json.loads(capsys.readouterr().out) == [
-        {
-            "item_id": "3",
-            "title": "Аренда",
-            "price": 1_200_000,
-            "price_is_from": True,
-            "price_unit": "month",
-            "url": "https://www.avito.ru/moskva/item_3",
-        }
-    ]
+    assert code == 1
+    captured = capsys.readouterr()
+    assert captured.out == (
+        "1\t55000\tiPhone 17\thttps://www.avito.ru/moskva/item_1\n"
+        "error: page 2 https://www.avito.ru/moskva?p=2: HTTP 500\n"
+    )
+    assert captured.err == ""
 
 
-def test_cli_csv_to_file(
+def test_cli_json_output_file_contains_partial_and_errors(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    async def fake_parse_search(url: str, settings: object) -> list[Listing]:
-        return LISTINGS
+    error = PageError(page=2, url="https://www.avito.ru/moskva?p=2", message="HTTP 500")
+
+    async def fake_parse_search(url: str, settings: object) -> SearchResult:
+        return make_result((LISTINGS[0],), (error,))
 
     monkeypatch.setattr(cli, "parse_search", fake_parse_search)
-    output = tmp_path / "out" / "listings.csv"
+    output = tmp_path / "out" / "listings.json"
 
-    code = cli.main([SEARCH_URL, "--format", "csv", "--output", str(output)])
+    code = cli.main([SEARCH_URL, "--json", "--output", str(output)])
 
-    assert code == 0
-    assert output.read_text(encoding="utf-8") == (
-        "item_id,title,price,price_is_from,price_unit,url\n"
-        "1,iPhone 17,55000,false,,https://www.avito.ru/moskva/item_1\n"
-        "2,iPhone 14,,false,,https://www.avito.ru/moskva/item_2\n"
-    )
+    assert code == 1
+    payload = json.loads(output.read_text(encoding="utf-8"))
+    assert [listing["item_id"] for listing in payload["listings"]] == ["1"]
+    assert payload["errors"] == [
+        {
+            "type": "page",
+            "page": 2,
+            "url": "https://www.avito.ru/moskva?p=2",
+            "message": "HTTP 500",
+        }
+    ]
     assert capsys.readouterr().out == ""
 
 
-def test_cli_table_output(
+def test_cli_fatal_error_plain(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    async def fake_parse_search(url: str, settings: object) -> list[Listing]:
-        return LISTINGS
+    async def fake_parse_search(url: str, settings: object) -> SearchResult:
+        raise InvalidUrlError("bad url")
 
     monkeypatch.setattr(cli, "parse_search", fake_parse_search)
 
-    code = cli.main([SEARCH_URL, "--format", "table"])
+    code = cli.main(["https://example.com"])
 
-    assert code == 0
-    out = capsys.readouterr().out
-    assert "ID" in out
-    assert "iPhone 17" in out
-    assert "55000" in out
+    assert code == 1
+    captured = capsys.readouterr()
+    assert captured.out == "error: bad url\n"
+    assert captured.err == ""
+
+
+def test_cli_fatal_error_json(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    async def fake_parse_search(url: str, settings: object) -> SearchResult:
+        raise InvalidUrlError("bad url")
+
+    monkeypatch.setattr(cli, "parse_search", fake_parse_search)
+
+    code = cli.main(["https://example.com", "--json"])
+
+    assert code == 1
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == {
+        "listings": [],
+        "errors": [{"type": "fatal", "message": "bad url"}],
+    }
+    assert captured.err == ""
 
 
 def test_cli_invalid_proxy_does_not_leak_password(
@@ -143,12 +248,38 @@ def test_cli_invalid_proxy_does_not_leak_password(
     assert "proxy" in captured.err.lower()
 
 
+def test_cli_json_config_error_is_json(capsys: pytest.CaptureFixture[str]) -> None:
+    code = cli.main([SEARCH_URL, "--json", "--proxy", "ftp://user:secret@proxy.example:21"])
+
+    assert code == 2
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    payload = json.loads(captured.out)
+    assert payload["listings"] == []
+    assert payload["errors"][0]["type"] == "fatal"
+    assert "proxy" in payload["errors"][0]["message"].lower()
+    assert "secret" not in captured.out
+
+
 def test_cli_empty_proxy_is_invalid(capsys: pytest.CaptureFixture[str]) -> None:
     code = cli.main([SEARCH_URL, "--proxy", "   "])
 
     assert code == 2
     captured = capsys.readouterr()
     assert "proxy URL is empty" in captured.err
+
+
+def test_cli_json_argparse_error_is_json(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main([SEARCH_URL, "--json", "--pages", "abc"])
+
+    assert exc_info.value.code == 2
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    payload = json.loads(captured.out)
+    assert payload["listings"] == []
+    assert payload["errors"][0]["type"] == "fatal"
+    assert "invalid arguments" in payload["errors"][0]["message"]
 
 
 @pytest.mark.parametrize("value", ["inf", "-inf", "nan"])
@@ -159,24 +290,10 @@ def test_cli_rejects_non_finite_timeout(value: str, capsys: pytest.CaptureFixtur
     assert "invalid configuration" in capsys.readouterr().err
 
 
-def test_cli_reports_avito_error(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    async def fake_parse_search(url: str, settings: object) -> list[Listing]:
-        raise InvalidUrlError("bad url")
-
-    monkeypatch.setattr(cli, "parse_search", fake_parse_search)
-
-    code = cli.main(["https://example.com"])
-
-    assert code == 1
-    assert "bad url" in capsys.readouterr().err
-
-
 def test_cli_redacts_proxy_credentials_from_errors(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    async def fake_parse_search(url: str, settings: object) -> list[Listing]:
+    async def fake_parse_search(url: str, settings: object) -> SearchResult:
         raise InvalidUrlError("failed via socks5://proxyuser:s3cr3t@127.0.0.1:1080")
 
     monkeypatch.setattr(cli, "parse_search", fake_parse_search)
@@ -185,9 +302,9 @@ def test_cli_redacts_proxy_credentials_from_errors(
 
     assert code == 1
     captured = capsys.readouterr()
-    assert "proxyuser" not in captured.err
-    assert "s3cr3t" not in captured.err
-    assert "***" in captured.err
+    assert "proxyuser" not in captured.out
+    assert "s3cr3t" not in captured.out
+    assert "***" in captured.out
 
 
 def test_cli_reports_output_write_error(
@@ -195,8 +312,8 @@ def test_cli_reports_output_write_error(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    async def fake_parse_search(url: str, settings: object) -> list[Listing]:
-        return LISTINGS
+    async def fake_parse_search(url: str, settings: object) -> SearchResult:
+        return make_result()
 
     monkeypatch.setattr(cli, "parse_search", fake_parse_search)
 
@@ -207,12 +324,31 @@ def test_cli_reports_output_write_error(
     assert "failed to write output" in captured.err
 
 
+def test_cli_output_write_error_json_goes_to_stderr(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    async def fake_parse_search(url: str, settings: object) -> SearchResult:
+        return make_result()
+
+    monkeypatch.setattr(cli, "parse_search", fake_parse_search)
+
+    code = cli.main([SEARCH_URL, "--json", "--output", str(tmp_path)])
+
+    assert code == 1
+    captured = capsys.readouterr()
+    payload = json.loads(captured.err)
+    assert payload["errors"][0]["type"] == "fatal"
+    assert "failed to write output" in payload["errors"][0]["message"]
+
+
 def test_cli_passes_flags_to_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: dict[str, object] = {}
 
-    async def fake_parse_search(url: str, settings: object) -> list[Listing]:
+    async def fake_parse_search(url: str, settings: object) -> SearchResult:
         seen["settings"] = settings
-        return []
+        return SearchResult(())
 
     monkeypatch.setattr(cli, "parse_search", fake_parse_search)
 

@@ -7,18 +7,30 @@ import asyncio
 import sys
 from collections.abc import Sequence
 from pathlib import Path
-from typing import TypedDict, Unpack
+from typing import NoReturn, TypedDict, Unpack
 
 from pydantic import ValidationError
 
 from .config import ProxyConfig, Settings
 from .errors import AvitoError
-from .output import render_listings, write_output
+from .models import FatalError, SearchResult
+from .output import render_result, write_output
 from .scraper import parse_search
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+class _ArgumentParser(argparse.ArgumentParser):
+    _raw_args: tuple[str, ...] = ()
+
+    def error(self, message: str) -> NoReturn:
+        if "--json" in self._raw_args:
+            result = SearchResult((), (FatalError(f"invalid arguments: {message}"),))
+            sys.stdout.write(render_result(result, "json"))
+            raise SystemExit(2)
+        super().error(message)
+
+
+def build_parser() -> _ArgumentParser:
+    parser = _ArgumentParser(
         prog="avito-search-cli",
         description="Parse Avito search results with Camoufox headless.",
     )
@@ -32,12 +44,22 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="URL",
         help="proxy URL: http(s)://user:pass@host:port or socks5://user:pass@host:port",
     )
-    parser.add_argument(
-        "--format",
-        choices=("json", "table", "csv"),
-        default="json",
-        help="output format (default: json)",
+    output_mode = parser.add_mutually_exclusive_group()
+    output_mode.add_argument(
+        "--plain",
+        dest="output_mode",
+        action="store_const",
+        const="plain",
+        help="line-oriented output including errors (default)",
     )
+    output_mode.add_argument(
+        "--json",
+        dest="output_mode",
+        action="store_const",
+        const="json",
+        help="JSON document with listings and errors",
+    )
+    parser.set_defaults(output_mode="plain")
     parser.add_argument(
         "--output", type=Path, default=None, metavar="FILE", help="write output to FILE"
     )
@@ -106,29 +128,54 @@ def _redact(message: str, settings: Settings) -> str:
     return message
 
 
+def _write(text: str, output: Path | None) -> None:
+    if output is not None:
+        write_output(output, text)
+    else:
+        sys.stdout.write(text)
+
+
+def _report_config_error(message: str, args: argparse.Namespace) -> int:
+    if args.output_mode == "json":
+        result = SearchResult((), (FatalError(message),))
+        try:
+            _write(render_result(result, "json"), args.output)
+        except OSError as exc:
+            sys.stderr.write(
+                render_result(
+                    SearchResult((), (FatalError(f"failed to write output: {exc}"),)),
+                    "json",
+                )
+            )
+    else:
+        print(f"error: {message}", file=sys.stderr)
+    return 2
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
+    parser._raw_args = tuple(argv) if argv is not None else tuple(sys.argv[1:])
     args = parser.parse_args(argv)
     try:
         settings = _build_settings(args)
     except ValidationError as exc:
-        print(f"error: invalid configuration: {_validation_message(exc)}", file=sys.stderr)
-        return 2
+        return _report_config_error(f"invalid configuration: {_validation_message(exc)}", args)
     except ValueError as exc:
-        print(f"error: invalid configuration: {exc}", file=sys.stderr)
-        return 2
+        return _report_config_error(f"invalid configuration: {exc}", args)
     try:
-        listings = asyncio.run(parse_search(args.url, settings))
+        result = asyncio.run(parse_search(args.url, settings))
     except AvitoError as exc:
-        print(f"error: {_redact(str(exc), settings)}", file=sys.stderr)
-        return 1
-    text = render_listings(listings, args.format)
+        result = SearchResult((), (FatalError(_redact(str(exc), settings)),))
+    text = render_result(result, args.output_mode)
     try:
-        if args.output is not None:
-            write_output(args.output, text)
-        else:
-            sys.stdout.write(text)
+        _write(text, args.output)
     except OSError as exc:
-        print(f"error: failed to write output: {exc}", file=sys.stderr)
+        message = f"failed to write output: {exc}"
+        if args.output_mode == "json":
+            sys.stderr.write(render_result(SearchResult((), (FatalError(message),)), "json"))
+        else:
+            print(f"error: {message}", file=sys.stderr)
+        return 1
+    if result.errors:
         return 1
     return 0

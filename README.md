@@ -1,15 +1,17 @@
 # avito-search-cli
 
-Stateless CLI parser for Avito search result pages. Loads pages with Camoufox in headless Firefox mode, extracts listing cards, and outputs JSON, CSV, or a text table.
+Stateless CLI parser for Avito search result pages. Loads pages with Camoufox in headless Firefox mode, extracts listing cards, and outputs plain lines or a JSON document.
 
 ## Features
 
 - Parses Avito search URLs across `1..100` pages via the `p` query parameter
-- Normalizes Russian price texts: thousands separators, `₽`/`руб.`/`р.`, `от`, `млн`/`млрд`/`тыс`/`к`, `договорная`/`обмен`/`цена не указана`, `бесплатно`, and per-unit suffixes such as `/мес`, `в сутки`, `в час`, `/кг`, `за шт.`
+- Normalizes Russian price texts: thousands separators, `₽`/`руб.`/`р.`, `от`, `до`, ranges, `млн`/`млрд`/`тыс`/`к`, `договорная`/`обмен`/`цена не указана`, `бесплатно`, and per-unit suffixes such as `/мес`, `в сутки`, `в час`, `/кг`, `за шт.`
+- Preserves the original price text in `price_raw`; an unrecognized price keeps the listing and adds a `price` error instead of aborting the run
 - Deduplicates listings by numeric Avito item id and stops on empty pages or pages with no new items
-- Supports `json`, `csv`, and `table` output to stdout or atomic `--output FILE`
+- Stops pagination on the first page error and keeps listings from earlier pages in the output
+- `--plain` line-oriented output (default) and `--json` document with `listings` and `errors` arrays
 - Optional `http`, `https`, or `socks5` proxy (credentials are redacted from error messages)
-- Waits for Avito's HTTP 439 browser check to resolve; fails loudly on block or captcha pages
+- Waits for Avito's HTTP 439 browser check to resolve; reports block and captcha pages as errors
 
 ## Requirements
 
@@ -29,8 +31,8 @@ uv run camoucat fetch
 
 ```bash
 uv run avito-search-cli "https://www.avito.ru/moskva?q=iphone"
-uv run avito-search-cli "https://www.avito.ru/moskva?q=iphone" --pages 2 --format table
-uv run avito-search-cli "https://www.avito.ru/moskva?q=iphone" --format csv --output listings.csv
+uv run avito-search-cli "https://www.avito.ru/moskva?q=iphone" --pages 2 --json
+uv run avito-search-cli "https://www.avito.ru/moskva?q=iphone" --json --output listings.json
 uv run avito-search-cli "https://www.avito.ru/moskva?q=iphone" \
   --proxy "socks5://user:password@proxy.example:1080"
 ```
@@ -42,11 +44,14 @@ uv run avito-search-cli "https://www.avito.ru/moskva?q=iphone" \
 | `url` | required | Avito search URL (`avito.ru` or subdomain; HTTP normalized to HTTPS) |
 | `--pages N` | `1` | Pages to fetch (`1..100`) |
 | `--proxy URL` | none | Proxy URL (overrides `AVITO_PROXY`) |
-| `--format json\|table\|csv` | `json` | Output format |
+| `--plain` | yes | One line per listing and one `error:` line per error |
+| `--json` | no | JSON document with `listings` and `errors` arrays |
 | `--output FILE` | stdout | Write output atomically to `FILE` |
 | `--timeout SECONDS` | `60` | Page navigation timeout |
 | `--delay SECONDS` | `1` | Pause between pages |
 | `--challenge-timeout SECONDS` | `60` | Wait for Avito's browser check |
+
+`--plain` and `--json` are mutually exclusive.
 
 ### Environment variables
 
@@ -61,26 +66,64 @@ Also read from `.env`. CLI flags take precedence.
 | `AVITO_CHALLENGE_TIMEOUT_S` | `60` | Browser check timeout |
 | `AVITO_DELAY_S` | `1` | Pause between pages |
 
-## Output and exit codes
+## Output
 
-JSON output is an array of listing objects:
+`--json` always prints one JSON document, including errors:
 
 ```json
-[
-  {
-    "item_id": "7789350181",
-    "title": "iPhone 17, 256 ГБ, SIM + eSIM",
-    "price": 55000,
-    "price_is_from": false,
-    "price_unit": null,
-    "url": "https://www.avito.ru/moskva/telefony/iphone_17_256_gb_sim_esim_7789350181?context=..."
-  }
-]
+{
+  "listings": [
+    {
+      "item_id": "7789350181",
+      "title": "iPhone 17, 256 ГБ, SIM + eSIM",
+      "price_min": null,
+      "price_max": null,
+      "price_unit": null,
+      "price_raw": "цена по акции",
+      "url": "https://www.avito.ru/moskva/telefony/iphone_17_256_gb_sim_esim_7789350181?context=..."
+    }
+  ],
+  "errors": [
+    {
+      "type": "price",
+      "item_id": "7789350181",
+      "url": "https://www.avito.ru/moskva/telefony/iphone_17_256_gb_sim_esim_7789350181",
+      "message": "unrecognized price format: 'цена по акции'"
+    },
+    {
+      "type": "page",
+      "page": 2,
+      "url": "https://www.avito.ru/moskva?q=iphone&p=2",
+      "message": "HTTP 500 for https://www.avito.ru/moskva?q=iphone&p=2"
+    }
+  ]
+}
 ```
 
-`price` is an integer number of rubles or `null`. `price_is_from` is `true` for prices starting with `от`. `price_unit` holds a normalized period or measure (`year`, `month`, `week`, `day`, `hour`, `kg`, `km`, `item`) or `null` when no unit was present. `договорная`, `обмен`, `торг`, and `цена не указана` produce `price: null`; `бесплатно` produces `price: 0`. Fractional rubles are rounded half up.
+Error objects have one of three shapes:
 
-CSV uses the columns `item_id,title,price,price_is_from,price_unit,url`; table output renders `from 1200/month` style price cells and aligns columns by display width. Exit codes: `0` success, `1` URL/network/parse/block or output error, `2` invalid CLI or config.
+- `{"type": "price", "item_id": ..., "url": ..., "message": ...}` for an unrecognized price; the listing stays in `listings` with `price_min` and `price_max` set to `null`
+- `{"type": "page", "page": N, "url": ..., "message": ...}` for a failed page; pagination stops and earlier listings remain in `listings`
+- `{"type": "fatal", "message": ...}` for errors before any page could be processed, such as an invalid URL or browser launch failure
+
+`--plain` writes one tab-separated line per listing (`item_id`, price, `title`, `url`), followed by `error:` lines. Price rendering uses `55000`, `от 5000`, `0-5000`, `5000/month`, or `price_raw` when the price was not parsed. Errors are written into the same output stream or `--output` file.
+
+### Price fields
+
+- exact `55 000 ₽`: `price_min = 55000`, `price_max = 55000`
+- `от 5 000 ₽`: `price_min = 5000`, `price_max = null`
+- `до 5 000 ₽`: `price_min = 0`, `price_max = 5000`
+- `от 1 000 до 5 000 ₽` or `1 000-5 000 ₽`: `price_min = 1000`, `price_max = 5000`
+- `договорная`, `обмен`, `торг`, `цена не указана`: `price_min = null`, `price_max = null`, source kept in `price_raw`
+- `бесплатно`: `price_min = 0`, `price_max = 0`
+- `price_unit` is one of `year`, `month`, `week`, `day`, `hour`, `kg`, `km`, `item`, or `null`
+- fractional rubles are rounded half up
+
+### Exit codes
+
+- `0`: no errors
+- `1`: one or more errors, including partial results, price errors, or a fatal runtime error
+- `2`: invalid CLI or configuration; with `--json` the fatal error is still inside the JSON document
 
 ## Checks
 
@@ -105,10 +148,10 @@ uv run pytest -m integration
 
 ## Limitations
 
-- Avito markup is not a stable API; selector or price format changes raise a parse error naming the item and raw price.
-- Unsupported price texts fail loudly; unknown trailing text or ranges such as `до 5 000 ₽` are not guessed.
+- Avito markup is not a stable API; selector changes produce a `page` error.
+- Unrecognized price texts are preserved in `price_raw` with `price_min`/`price_max` set to `null` and reported as `price` errors; the run continues.
 - Anti-bot blocking depends on IP reputation and request rate; use a proxy for repeated runs.
-- A failure on any page aborts the run with exit code `1`; listings from earlier pages are not written.
+- Pagination stops on the first failed page; listings from earlier pages are still written.
 - Search result pages only: does not open individual listings or persist state between runs.
 - The integration test is not part of CI; run it locally after `uv run camoucat fetch`.
 

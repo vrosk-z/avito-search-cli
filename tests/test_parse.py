@@ -21,42 +21,52 @@ HREF = "/moskva/telefony/iphone_17_256_gb_sim_esim_7789350181?context=test"
 @pytest.mark.parametrize(
     ("value", "expected"),
     [
-        ("55 000 ₽", ParsedPrice(55000)),
-        ("55\u00a0000\u00a0₽", ParsedPrice(55000)),
-        ("55000", ParsedPrice(55000)),
-        ("1 200 руб.", ParsedPrice(1200)),
-        ("1 200 р.", ParsedPrice(1200)),
-        ("Цена: 55 000 ₽", ParsedPrice(55000)),
-        ("от 1 000 ₽", ParsedPrice(1000, is_from=True)),
-        ("от1 000 ₽", ParsedPrice(1000, is_from=True)),
-        ("от 1,2 млн ₽", ParsedPrice(1_200_000, is_from=True)),
-        ("1,2 млн ₽", ParsedPrice(1_200_000)),
-        ("1.2 млн ₽", ParsedPrice(1_200_000)),
-        ("1,2 млн. руб.", ParsedPrice(1_200_000)),
-        ("2 млн ₽", ParsedPrice(2_000_000)),
-        ("2,5 тыс. ₽", ParsedPrice(2500)),
-        ("2,5к ₽", ParsedPrice(2500)),
-        ("25 тысяч рублей", ParsedPrice(25_000)),
-        ("3 млрд ₽", ParsedPrice(3_000_000_000)),
-        ("1 200 ₽/мес", ParsedPrice(1200, unit="month")),
-        ("1 200 руб. в месяц", ParsedPrice(1200, unit="month")),
-        ("1 200 ₽ за месяц", ParsedPrice(1200, unit="month")),
-        ("500 ₽/сутки", ParsedPrice(500, unit="day")),
-        ("300 ₽ в час", ParsedPrice(300, unit="hour")),
-        ("100 ₽/кг", ParsedPrice(100, unit="kg")),
-        ("15 000 ₽ за шт.", ParsedPrice(15_000, unit="item")),
-        ("15 000 ₽ за штуку", ParsedPrice(15_000, unit="item")),
-        ("50 ₽/км", ParsedPrice(50, unit="km")),
-        ("10 000 ₽ в неделю", ParsedPrice(10_000, unit="week")),
-        ("120 000 ₽ в год", ParsedPrice(120_000, unit="year")),
-        ("55 000 ₽, возможен торг", ParsedPrice(55_000)),
-        ("55 000 ₽ (торг)", ParsedPrice(55_000)),
-        ("55 000 ₽ - торг", ParsedPrice(55_000)),
-        ("от 1 200 ₽/мес", ParsedPrice(1200, is_from=True, unit="month")),
-        ("Бесплатно", ParsedPrice(0)),
-        ("бесплатно", ParsedPrice(0)),
-        ("0 ₽", ParsedPrice(0)),
-        ("100,5 ₽", ParsedPrice(101)),
+        ("55 000 ₽", ParsedPrice(55000, 55000)),
+        ("55\u00a0000\u00a0₽", ParsedPrice(55000, 55000)),
+        ("55000", ParsedPrice(55000, 55000)),
+        ("1 200 руб.", ParsedPrice(1200, 1200)),
+        ("1 200 р.", ParsedPrice(1200, 1200)),
+        ("Цена: 55 000 ₽", ParsedPrice(55000, 55000)),
+        ("от 1 000 ₽", ParsedPrice(1000, None)),
+        ("от1 000 ₽", ParsedPrice(1000, None)),
+        ("от 0", ParsedPrice(0, None)),
+        ("от 1,2 млн ₽", ParsedPrice(1_200_000, None)),
+        ("1,2 млн ₽", ParsedPrice(1_200_000, 1_200_000)),
+        ("1.2 млн ₽", ParsedPrice(1_200_000, 1_200_000)),
+        ("1,2 млн. руб.", ParsedPrice(1_200_000, 1_200_000)),
+        ("2 млн ₽", ParsedPrice(2_000_000, 2_000_000)),
+        ("2,5 тыс. ₽", ParsedPrice(2500, 2500)),
+        ("2,5к ₽", ParsedPrice(2500, 2500)),
+        ("25 тысяч рублей", ParsedPrice(25_000, 25_000)),
+        ("3 млрд ₽", ParsedPrice(3_000_000_000, 3_000_000_000)),
+        ("до 5 000 ₽", ParsedPrice(0, 5000)),
+        ("до5000", ParsedPrice(0, 5000)),
+        ("от 1 000 до 5 000 ₽", ParsedPrice(1000, 5000)),
+        ("от 1 млн до 2 млн ₽", ParsedPrice(1_000_000, 2_000_000)),
+        ("1 000-5 000 ₽", ParsedPrice(1000, 5000)),
+        ("1 000 — 5 000 ₽", ParsedPrice(1000, 5000)),
+        ("от 0 до 5 000 ₽", ParsedPrice(0, 5000)),
+        ("1 200 ₽/мес", ParsedPrice(1200, 1200, unit="month")),
+        ("1 200 руб. в месяц", ParsedPrice(1200, 1200, unit="month")),
+        ("1 200 ₽ за месяц", ParsedPrice(1200, 1200, unit="month")),
+        ("500 ₽/сутки", ParsedPrice(500, 500, unit="day")),
+        ("300 ₽ в час", ParsedPrice(300, 300, unit="hour")),
+        ("100 ₽/кг", ParsedPrice(100, 100, unit="kg")),
+        ("15 000 ₽ за шт.", ParsedPrice(15_000, 15_000, unit="item")),
+        ("15 000 ₽ за штуку", ParsedPrice(15_000, 15_000, unit="item")),
+        ("50 ₽/км", ParsedPrice(50, 50, unit="km")),
+        ("10 000 ₽ в неделю", ParsedPrice(10_000, 10_000, unit="week")),
+        ("120 000 ₽ в год", ParsedPrice(120_000, 120_000, unit="year")),
+        ("55 000 ₽, возможен торг", ParsedPrice(55_000, 55_000)),
+        ("55 000 ₽ (торг)", ParsedPrice(55_000, 55_000)),
+        ("55 000 ₽ - торг", ParsedPrice(55_000, 55_000)),
+        ("от 1 200 ₽/мес", ParsedPrice(1200, None, unit="month")),
+        ("до 1 200 ₽/мес", ParsedPrice(0, 1200, unit="month")),
+        ("от 1 000 до 5 000 ₽/мес", ParsedPrice(1000, 5000, unit="month")),
+        ("Бесплатно", ParsedPrice(0, 0)),
+        ("бесплатно", ParsedPrice(0, 0)),
+        ("0 ₽", ParsedPrice(0, 0)),
+        ("100,5 ₽", ParsedPrice(101, 101)),
     ],
 )
 def test_parse_price_normalizes_russian_formats(value: str, expected: ParsedPrice) -> None:
@@ -84,12 +94,21 @@ def test_parse_price_normalizes_russian_formats(value: str, expected: ParsedPric
     ],
 )
 def test_parse_price_returns_none_for_missing_price(value: str | None) -> None:
-    assert parse_price(value) == ParsedPrice(None)
+    assert parse_price(value) == ParsedPrice(None, None)
 
 
 @pytest.mark.parametrize(
     "value",
-    ["1,2,3 млн ₽", "1 2", "abc", "1 000 ₽/мес2", "10 00 ₽", "договорная 1000", "до 5 000 ₽"],
+    [
+        "1,2,3 млн ₽",
+        "1 2",
+        "abc",
+        "1 000 ₽/мес2",
+        "10 00 ₽",
+        "договорная 1000",
+        "от 5 000 до 1 000 ₽",
+        "до 5 000 до 6 000 ₽",
+    ],
 )
 def test_parse_price_rejects_unknown_formats(value: str) -> None:
     with pytest.raises(ValueError):
@@ -118,33 +137,69 @@ def test_listings_from_raw_skips_broken_and_duplicates() -> None:
         },
     ]
 
-    listings = listings_from_raw(raw)
+    listings, errors = listings_from_raw(raw)
 
+    assert errors == []
     assert [item.item_id for item in listings] == ["7789350181", "7991366385"]
     first = listings[0]
     assert first.title == "iPhone 17"
-    assert first.price == 55000
-    assert first.price_is_from is False
+    assert first.price_min == 55000
+    assert first.price_max == 55000
     assert first.price_unit is None
+    assert first.price_raw == "55 000 ₽"
     assert first.url == f"https://www.avito.ru{HREF}"
-    assert listings[1].price is None
+    assert listings[1].price_min is None
+    assert listings[1].price_max is None
+    assert listings[1].price_raw == "Цена не указана"
 
 
-def test_listings_from_raw_keeps_price_flags_and_units() -> None:
+def test_listings_from_raw_keeps_ranges_and_units() -> None:
     raw = [
         {
             "item_id": "1",
             "title": "Аренда",
             "href": "/moskva/item_1",
             "price": "от 1,2 млн ₽/мес",
+        },
+        {
+            "item_id": "2",
+            "title": "Бюджет",
+            "href": "/moskva/item_2",
+            "price": "до 5 000 ₽",
+        },
+    ]
+
+    listings, errors = listings_from_raw(raw)
+
+    assert errors == []
+    assert listings[0].price_min == 1_200_000
+    assert listings[0].price_max is None
+    assert listings[0].price_unit == "month"
+    assert listings[1].price_min == 0
+    assert listings[1].price_max == 5000
+
+
+def test_listings_from_raw_keeps_bad_price_with_raw_and_error() -> None:
+    raw = [
+        {
+            "item_id": "42",
+            "title": "Broken price",
+            "href": "/moskva/item_42",
+            "price": "непонятно",
         }
     ]
 
-    listings = listings_from_raw(raw)
+    listings, errors = listings_from_raw(raw)
 
-    assert listings[0].price == 1_200_000
-    assert listings[0].price_is_from is True
-    assert listings[0].price_unit == "month"
+    assert len(listings) == 1
+    assert listings[0].item_id == "42"
+    assert listings[0].price_min is None
+    assert listings[0].price_max is None
+    assert listings[0].price_raw == "непонятно"
+    assert len(errors) == 1
+    assert errors[0].item_id == "42"
+    assert errors[0].url == "https://www.avito.ru/moskva/item_42"
+    assert "unrecognized price format" in errors[0].message
 
 
 def test_listings_from_raw_rejects_external_links() -> None:
@@ -159,16 +214,11 @@ def test_listings_from_raw_rejects_external_links() -> None:
         },
     ]
 
-    listings = listings_from_raw(raw)
+    listings, errors = listings_from_raw(raw)
 
+    assert errors == []
     assert [item.item_id for item in listings] == ["3"]
     assert listings[0].url == "https://www.avito.ru/moskva/item_3"
-
-
-def test_listings_from_raw_reports_bad_price() -> None:
-    raw = [{"item_id": "1", "title": "Item", "href": "/moskva/item_1", "price": "непонятно"}]
-    with pytest.raises(ValueError, match="item 1"):
-        listings_from_raw(raw)
 
 
 def test_validate_search_url() -> None:

@@ -12,13 +12,14 @@ from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from .browser import open_browser
 from .config import Settings
 from .errors import (
+    AvitoError,
     BlockedError,
     BrowserError,
     HttpStatusError,
     NavigationError,
     PageParseError,
 )
-from .models import Listing
+from .models import Listing, PageError, PriceError, ScrapeError, SearchResult
 from .parse import (
     EXTRACT_ITEMS_JS,
     ITEM_SELECTOR,
@@ -170,7 +171,9 @@ async def _extract_from_page(page: PageLike, url: str, settings: Settings) -> li
     raise PageParseError(url, title)
 
 
-async def _extract_page(page: PageLike, url: str, settings: Settings) -> list[Listing]:
+async def _extract_page(
+    page: PageLike, url: str, settings: Settings
+) -> tuple[list[Listing], list[PriceError]]:
     try:
         response = await page.goto(
             url, wait_until="domcontentloaded", timeout=settings.timeout_s * 1000
@@ -189,25 +192,26 @@ async def _extract_page(page: PageLike, url: str, settings: Settings) -> list[Li
     else:
         raw = await _extract_from_page(page, url, settings)
     if not raw:
-        return []
-    try:
-        listings = listings_from_raw(raw)
-    except ValueError as exc:
-        if not title:
-            title = await _page_title(page, url, settings)
-        raise PageParseError(url, title, str(exc)) from exc
+        return [], []
+    listings, price_errors = listings_from_raw(raw)
     if not listings:
         if not title:
             title = await _page_title(page, url, settings)
         raise PageParseError(url, title)
-    return listings
+    return listings, price_errors
 
 
-async def scrape_pages(page: PageLike, url: str, settings: Settings) -> list[Listing]:
+async def scrape_pages(page: PageLike, url: str, settings: Settings) -> SearchResult:
     seen: dict[str, Listing] = {}
+    errors: list[ScrapeError] = []
     for index in range(1, settings.pages + 1):
         target = page_url(url, index)
-        listings = await _extract_page(page, target, settings)
+        try:
+            listings, price_errors = await _extract_page(page, target, settings)
+        except AvitoError as exc:
+            errors.append(PageError(page=index, url=target, message=str(exc)))
+            break
+        errors.extend(price_errors)
         if not listings:
             break
         added = 0
@@ -219,10 +223,10 @@ async def scrape_pages(page: PageLike, url: str, settings: Settings) -> list[Lis
             break
         if index < settings.pages and settings.delay_s > 0:
             await asyncio.sleep(settings.delay_s)
-    return list(seen.values())
+    return SearchResult(tuple(seen.values()), tuple(errors))
 
 
-async def parse_search(url: str, settings: Settings) -> list[Listing]:
+async def parse_search(url: str, settings: Settings) -> SearchResult:
     search_url = validate_search_url(url)
     async with open_browser(settings) as browser:
         try:

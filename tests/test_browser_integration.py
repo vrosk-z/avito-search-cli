@@ -43,16 +43,21 @@ async def test_camoufox_headless_extracts_local_page() -> None:
         async with open_browser(settings) as browser:
             page = await browser.new_page()
             try:
-                listings = await scrape_pages(page, url, settings)
+                result = await scrape_pages(page, url, settings)
             finally:
                 await page.close()
 
+        assert result.errors == ()
+        listings = result.listings
         assert [item.item_id for item in listings] == ["7789350181", "7991366385"]
         assert listings[0].title == "iPhone 17, 256 ГБ, SIM + eSIM"
-        assert listings[0].price == 55000
-        assert listings[0].price_is_from is False
+        assert listings[0].price_min == 55000
+        assert listings[0].price_max == 55000
         assert listings[0].price_unit is None
-        assert listings[1].price is None
+        assert listings[0].price_raw == "55000"
+        assert listings[1].price_min is None
+        assert listings[1].price_max is None
+        assert listings[1].price_raw == "Цена не указана"
     finally:
         server.shutdown()
         server.server_close()

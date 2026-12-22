@@ -7,7 +7,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from .errors import InvalidUrlError
-from .models import Listing, ParsedPrice
+from .models import Listing, ParsedPrice, PriceError
 
 BASE_URL = "https://www.avito.ru"
 ITEM_SELECTOR = '[data-marker="item"]'
@@ -30,7 +30,6 @@ _ITEM_ID_RE = re.compile(r"_(\d+)(?:[/?#]|$)")
 _DIGITS_RE = re.compile(r"^\d+$")
 _WHITESPACE_RE = re.compile(r"\s+")
 _LABEL_RE = re.compile(r"^(?:цена|стоимость)\s*:?\s*")
-_FROM_RE = re.compile(r"^от\s*(?=\d)")
 _PUNCT_RE = re.compile(r"[.,:;!?()\[\]]+")
 _HAGGLING_RE = re.compile(
     r"(?:\s*[,;/\-()]*\s*(?:возможен\s+)?(?:торг|обмен)(?:\s+уместен)?\s*[,;/\-()]*)+\s*$"
@@ -39,10 +38,19 @@ _CURRENCY_RE = re.compile(
     r"(?<![а-яa-z])(?:₽|руб(?:лей|ль|ля|\.)?|р\.?|rub\.?)(?![а-яa-z])",
     re.IGNORECASE,
 )
-_NUMBER_RE = re.compile(
-    r"^(?P<number>(?:\d{1,3}(?: \d{3})+|\d+)(?:[.,]\d+)?)"
-    r"(?:\s*(?P<multiplier>млн\.?|миллион(?:а|ов|ы)?|млрд\.?|миллиард(?:а|ов|ы)?"
-    r"|тыс\.?|тысяч(?:а|и)?|[кk]))?$"
+_NUMBER_PATTERN = r"(?:\d{1,3}(?: \d{3})+|\d+)(?:[.,]\d+)?"
+_MULTIPLIER_PATTERN = (
+    r"(?:млн\.?|миллион(?:а|ов|ы)?|млрд\.?|миллиард(?:а|ов|ы)?"
+    r"|тыс\.?|тысяч(?:а|и)?|[кk])"
+)
+_AMOUNT_PATTERN = rf"{_NUMBER_PATTERN}(?:\s*{_MULTIPLIER_PATTERN})?"
+_RANGE_RE = re.compile(
+    rf"^(?:(?P<from>от)\s*)?(?P<low>{_AMOUNT_PATTERN})"
+    rf"(?:\s*(?:до|[-–—])\s*(?P<high>{_AMOUNT_PATTERN}))?$"
+)
+_UP_TO_RE = re.compile(rf"^до\s*(?P<high>{_AMOUNT_PATTERN})$")
+_AMOUNT_RE = re.compile(
+    rf"^(?P<number>{_NUMBER_PATTERN})(?:\s*(?P<multiplier>{_MULTIPLIER_PATTERN}))?$"
 )
 _NO_PRICE_HINTS = (
     "договор",
@@ -115,43 +123,60 @@ def _extract_unit(text: str) -> tuple[str, str | None]:
     return text, None
 
 
+def _parse_amount(token: str) -> Decimal:
+    match = _AMOUNT_RE.fullmatch(token.strip())
+    if match is None:
+        raise ValueError(f"unrecognized price amount: {token!r}")
+    number = match.group("number").replace(" ", "").replace(",", ".")
+    amount = Decimal(number)
+    multiplier = match.group("multiplier")
+    if multiplier is not None:
+        amount *= _multiplier_value(multiplier)
+    return amount
+
+
+def _round_amount(amount: Decimal) -> int:
+    return int(amount.to_integral_value(rounding=ROUND_HALF_UP))
+
+
 def parse_price(value: str | None) -> ParsedPrice:
-    """Normalize Russian Avito price text to rubles, origin flag and unit."""
+    """Normalize Russian Avito price text to ruble bounds, origin and unit."""
     if value is None:
-        return ParsedPrice(None)
+        return ParsedPrice(None, None)
     text = _normalize(value)
     if not text:
-        return ParsedPrice(None)
+        return ParsedPrice(None, None)
     text = _LABEL_RE.sub("", text)
     compact = _WHITESPACE_RE.sub(" ", _PUNCT_RE.sub(" ", text)).strip()
     if any(hint in compact for hint in _FREE_HINTS):
-        return ParsedPrice(0)
+        return ParsedPrice(0, 0)
     if not any(character.isdigit() for character in compact):
         if any(hint in compact for hint in _NO_PRICE_HINTS):
-            return ParsedPrice(None)
+            return ParsedPrice(None, None)
         raise ValueError(f"unrecognized price format: {value!r}")
 
     text = _HAGGLING_RE.sub("", text).strip()
-    is_from = False
-    match = _FROM_RE.match(text)
-    if match is not None:
-        is_from = True
-        text = text[match.end() :].strip()
-
     text = _WHITESPACE_RE.sub(" ", _CURRENCY_RE.sub(" ", text)).strip()
     text, unit = _extract_unit(text)
     text = text.strip(" .;!")
-    number_match = _NUMBER_RE.fullmatch(text)
-    if number_match is None:
-        raise ValueError(f"unrecognized price format: {value!r}")
-
-    number = number_match.group("number").replace(" ", "").replace(",", ".")
-    amount = Decimal(number)
-    multiplier = number_match.group("multiplier")
-    if multiplier is not None:
-        amount *= _multiplier_value(multiplier)
-    rounded = int(amount.to_integral_value(rounding=ROUND_HALF_UP))
-    return ParsedPrice(amount=rounded, is_from=is_from, unit=unit)
+    range_match = _RANGE_RE.fullmatch(text)
+    if range_match is not None:
+        low = _parse_amount(range_match.group("low"))
+        high_token = range_match.group("high")
+        if high_token is None:
+            if range_match.group("from"):
+                return ParsedPrice(_round_amount(low), None, unit=unit)
+            amount = _round_amount(low)
+            return ParsedPrice(amount, amount, unit=unit)
+        high = _parse_amount(high_token)
+        if low > high:
+            raise ValueError(f"price range minimum exceeds maximum: {value!r}")
+        return ParsedPrice(_round_amount(low), _round_amount(high), unit=unit)
+    up_to_match = _UP_TO_RE.fullmatch(text)
+    if up_to_match is not None:
+        high = _parse_amount(up_to_match.group("high"))
+        return ParsedPrice(0, _round_amount(high), unit=unit)
+    raise ValueError(f"unrecognized price format: {value!r}")
 
 
 def extract_item_id(href: str) -> str | None:
@@ -170,8 +195,9 @@ def _listing_url(href: str) -> str | None:
     return urlunsplit(("https", host, parsed.path or "/", parsed.query, ""))
 
 
-def listings_from_raw(raw: list[dict[str, str]]) -> list[Listing]:
+def listings_from_raw(raw: list[dict[str, str]]) -> tuple[list[Listing], list[PriceError]]:
     listings: list[Listing] = []
+    errors: list[PriceError] = []
     seen: set[str] = set()
     for card in raw:
         title = (card.get("title") or "").strip()
@@ -182,21 +208,30 @@ def listings_from_raw(raw: list[dict[str, str]]) -> list[Listing]:
         if not title or url is None or item_id is None or item_id in seen:
             continue
         seen.add(item_id)
+        price_raw = (card.get("price") or "").strip()
         try:
-            price = parse_price(card.get("price"))
+            price = parse_price(price_raw)
         except ValueError as exc:
-            raise ValueError(f"{exc} (item {item_id})") from exc
+            errors.append(PriceError(item_id=item_id, url=url, message=str(exc)))
+            price_min = None
+            price_max = None
+            price_unit = None
+        else:
+            price_min = price.price_min
+            price_max = price.price_max
+            price_unit = price.unit
         listings.append(
             Listing(
                 item_id=item_id,
                 title=title,
-                price=price.amount,
+                price_min=price_min,
+                price_max=price_max,
+                price_unit=price_unit,
+                price_raw=price_raw,
                 url=url,
-                price_is_from=price.is_from,
-                price_unit=price.unit,
             )
         )
-    return listings
+    return listings, errors
 
 
 def validate_search_url(url: str) -> str:

@@ -11,13 +11,8 @@ from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from avito_search_cli import scraper
 from avito_search_cli.config import ProxyConfig, Settings
-from avito_search_cli.errors import (
-    BlockedError,
-    BrowserError,
-    HttpStatusError,
-    NavigationError,
-    PageParseError,
-)
+from avito_search_cli.errors import BrowserError
+from avito_search_cli.models import PageError, PriceError, SearchResult
 from avito_search_cli.scraper import parse_search, scrape_pages
 
 SEARCH_URL = "https://www.avito.ru/moskva?q=iphone"
@@ -113,21 +108,26 @@ def make_settings(*, pages: int = 1, challenge_timeout: float = 5.0) -> Settings
     )
 
 
-def card(item_id: str) -> dict[str, str]:
+def card(item_id: str, price: str = "1 000 ₽") -> dict[str, str]:
     return {
         "item_id": item_id,
         "title": f"Item {item_id}",
         "href": f"/moskva/item_{item_id}",
-        "price": "1 000 ₽",
+        "price": price,
     }
+
+
+async def scrape(page: FakePage, settings: Settings | None = None) -> SearchResult:
+    return await scrape_pages(page, SEARCH_URL, settings or make_settings())
 
 
 async def test_single_page() -> None:
     page = FakePage({SEARCH_URL: {"items": [card("1"), card("2")]}})
 
-    listings = await scrape_pages(page, SEARCH_URL, make_settings())
+    result = await scrape(page)
 
-    assert [item.item_id for item in listings] == ["1", "2"]
+    assert [item.item_id for item in result.listings] == ["1", "2"]
+    assert result.errors == ()
     assert page.visited == [SEARCH_URL]
     assert page.wait_calls == 0
 
@@ -140,9 +140,9 @@ async def test_pagination_and_deduplication() -> None:
         }
     )
 
-    listings = await scrape_pages(page, SEARCH_URL, make_settings(pages=2))
+    result = await scrape(page, make_settings(pages=2))
 
-    assert [item.item_id for item in listings] == ["1", "2", "3"]
+    assert [item.item_id for item in result.listings] == ["1", "2", "3"]
     assert page.visited == [SEARCH_URL, PAGE2_URL]
 
 
@@ -155,9 +155,9 @@ async def test_stops_when_next_page_repeats_previous() -> None:
         }
     )
 
-    listings = await scrape_pages(page, SEARCH_URL, make_settings(pages=3))
+    result = await scrape(page, make_settings(pages=3))
 
-    assert [item.item_id for item in listings] == ["1"]
+    assert [item.item_id for item in result.listings] == ["1"]
     assert page.visited == [SEARCH_URL, PAGE2_URL]
 
 
@@ -170,9 +170,9 @@ async def test_stops_on_empty_page() -> None:
         }
     )
 
-    listings = await scrape_pages(page, SEARCH_URL, make_settings(pages=3))
+    result = await scrape(page, make_settings(pages=3))
 
-    assert [item.item_id for item in listings] == ["1"]
+    assert [item.item_id for item in result.listings] == ["1"]
     assert page.visited == [SEARCH_URL, PAGE2_URL]
 
 
@@ -187,17 +187,26 @@ async def test_empty_search_returns_empty() -> None:
         }
     )
 
-    assert await scrape_pages(page, SEARCH_URL, make_settings()) == []
+    result = await scrape(page)
+
+    assert result == SearchResult(())
     assert page.wait_calls == 0
 
 
-async def test_blocked_page_raises() -> None:
+async def test_blocked_page_collects_page_error() -> None:
     page = FakePage(
         {SEARCH_URL: {"items": [], "title": "Доступ ограничен", "body": "Проблема с IP"}}
     )
 
-    with pytest.raises(BlockedError):
-        await scrape_pages(page, SEARCH_URL, make_settings())
+    result = await scrape(page)
+
+    assert result.listings == ()
+    assert len(result.errors) == 1
+    error = result.errors[0]
+    assert isinstance(error, PageError)
+    assert error.page == 1
+    assert error.url == SEARCH_URL
+    assert "blocked" in error.message.lower()
 
 
 async def test_blocked_body_marker_skips_selector_wait() -> None:
@@ -205,36 +214,50 @@ async def test_blocked_body_marker_skips_selector_wait() -> None:
         {SEARCH_URL: {"items": [], "title": "Авито", "body": "Доступ ограничен: проблема с IP"}}
     )
 
-    with pytest.raises(BlockedError):
-        await scrape_pages(page, SEARCH_URL, make_settings())
+    result = await scrape(page)
 
+    assert len(result.errors) == 1
+    assert isinstance(result.errors[0], PageError)
     assert page.wait_calls == 0
 
 
-async def test_http_error_raises() -> None:
+async def test_http_error_collects_page_error() -> None:
     page = FakePage({SEARCH_URL: {"status": 500, "items": []}})
 
-    with pytest.raises(HttpStatusError):
-        await scrape_pages(page, SEARCH_URL, make_settings())
+    result = await scrape(page)
+
+    assert result.listings == ()
+    assert len(result.errors) == 1
+    error = result.errors[0]
+    assert isinstance(error, PageError)
+    assert "HTTP 500" in error.message
 
 
-async def test_http_403_block_page_raises_blocked() -> None:
+async def test_http_403_block_page_collects_blocked_error() -> None:
     page = FakePage(
         {SEARCH_URL: {"status": 403, "items": [], "title": "Доступ ограничен", "body": ""}}
     )
 
-    with pytest.raises(BlockedError):
-        await scrape_pages(page, SEARCH_URL, make_settings())
+    result = await scrape(page)
+
+    assert len(result.errors) == 1
+    error = result.errors[0]
+    assert isinstance(error, PageError)
+    assert "blocked" in error.message.lower()
 
 
-async def test_unknown_page_raises_parse_error() -> None:
+async def test_unknown_page_collects_parse_error() -> None:
     page = FakePage({SEARCH_URL: {"items": [], "title": "Avito", "body": "something else"}})
 
-    with pytest.raises(PageParseError):
-        await scrape_pages(page, SEARCH_URL, make_settings())
+    result = await scrape(page)
+
+    assert len(result.errors) == 1
+    error = result.errors[0]
+    assert isinstance(error, PageError)
+    assert "no valid listings found" in error.message
 
 
-async def test_price_parse_error_names_price_and_item() -> None:
+async def test_bad_price_keeps_listing_and_collects_price_error() -> None:
     bad_card = {
         "item_id": "42",
         "title": "Broken price",
@@ -243,14 +266,56 @@ async def test_price_parse_error_names_price_and_item() -> None:
     }
     page = FakePage({SEARCH_URL: {"items": [bad_card]}})
 
-    with pytest.raises(PageParseError) as exc_info:
-        await scrape_pages(page, SEARCH_URL, make_settings())
+    result = await scrape(page)
 
-    message = str(exc_info.value)
-    assert "failed to parse listings" in message
-    assert "unrecognized price format" in message
-    assert "item 42" in message
-    assert "no listings found" not in message
+    assert len(result.listings) == 1
+    listing = result.listings[0]
+    assert listing.item_id == "42"
+    assert listing.price_min is None
+    assert listing.price_max is None
+    assert listing.price_raw == "непонятно"
+    assert len(result.errors) == 1
+    error = result.errors[0]
+    assert isinstance(error, PriceError)
+    assert error.item_id == "42"
+    assert "unrecognized price format" in error.message
+
+
+async def test_price_error_does_not_stop_next_page() -> None:
+    page = FakePage(
+        {
+            SEARCH_URL: {"items": [card("1", price="непонятно")]},
+            PAGE2_URL: {"items": [card("2")]},
+        }
+    )
+
+    result = await scrape(page, make_settings(pages=2))
+
+    assert [item.item_id for item in result.listings] == ["1", "2"]
+    assert len(result.errors) == 1
+    assert isinstance(result.errors[0], PriceError)
+    assert page.visited == [SEARCH_URL, PAGE2_URL]
+
+
+async def test_page_error_stops_pagination_and_keeps_partial_results() -> None:
+    page = FakePage(
+        {
+            SEARCH_URL: {"items": [card("1")]},
+            PAGE2_URL: {"status": 500, "items": []},
+            PAGE3_URL: {"items": [card("3")]},
+        }
+    )
+
+    result = await scrape(page, make_settings(pages=3))
+
+    assert [item.item_id for item in result.listings] == ["1"]
+    assert len(result.errors) == 1
+    error = result.errors[0]
+    assert isinstance(error, PageError)
+    assert error.page == 2
+    assert error.url == PAGE2_URL
+    assert "HTTP 500" in error.message
+    assert page.visited == [SEARCH_URL, PAGE2_URL]
 
 
 async def test_selector_timeout_still_extracts_items() -> None:
@@ -260,9 +325,9 @@ async def test_selector_timeout_still_extracts_items() -> None:
         items_after_wait=True,
     )
 
-    listings = await scrape_pages(page, SEARCH_URL, make_settings())
+    result = await scrape(page)
 
-    assert [item.item_id for item in listings] == ["1"]
+    assert [item.item_id for item in result.listings] == ["1"]
     assert page.wait_calls == 1
 
 
@@ -272,47 +337,63 @@ async def test_present_items_skip_selector_wait() -> None:
         wait_times_out=True,
     )
 
-    listings = await scrape_pages(page, SEARCH_URL, make_settings())
+    result = await scrape(page)
 
-    assert [item.item_id for item in listings] == ["1"]
+    assert [item.item_id for item in result.listings] == ["1"]
     assert page.wait_calls == 0
 
 
-async def test_page_title_error_is_navigation_error() -> None:
+async def test_page_title_error_is_page_error() -> None:
     page = FakePage(
         {SEARCH_URL: {"items": [card("1")]}},
         title_error=PlaywrightError("page crashed"),
     )
 
-    with pytest.raises(NavigationError, match="failed to read page title: page crashed"):
-        await scrape_pages(page, SEARCH_URL, make_settings())
+    result = await scrape(page)
+
+    assert len(result.errors) == 1
+    error = result.errors[0]
+    assert isinstance(error, PageError)
+    assert "failed to read page title: page crashed" in error.message
 
 
-async def test_page_evaluate_error_is_navigation_error() -> None:
+async def test_page_evaluate_error_is_page_error() -> None:
     page = FakePage(
         {SEARCH_URL: {"items": [card("1")]}},
         evaluate_error=PlaywrightError("context destroyed"),
     )
 
-    with pytest.raises(NavigationError, match="failed to read page body: context destroyed"):
-        await scrape_pages(page, SEARCH_URL, make_settings())
+    result = await scrape(page)
+
+    assert len(result.errors) == 1
+    error = result.errors[0]
+    assert isinstance(error, PageError)
+    assert "failed to read page body: context destroyed" in error.message
 
 
-async def test_item_eval_error_is_navigation_error() -> None:
+async def test_item_eval_error_is_page_error() -> None:
     page = FakePage(
         {SEARCH_URL: {"items": [card("1")]}},
         eval_error=PlaywrightError("context destroyed"),
     )
 
-    with pytest.raises(NavigationError, match="failed to extract listings: context destroyed"):
-        await scrape_pages(page, SEARCH_URL, make_settings())
+    result = await scrape(page)
+
+    assert len(result.errors) == 1
+    error = result.errors[0]
+    assert isinstance(error, PageError)
+    assert "failed to extract listings: context destroyed" in error.message
 
 
-async def test_navigation_error_raises() -> None:
+async def test_navigation_error_is_page_error() -> None:
     page = FakePage({SEARCH_URL: {"timeout": True}})
 
-    with pytest.raises(NavigationError):
-        await scrape_pages(page, SEARCH_URL, make_settings())
+    result = await scrape(page)
+
+    assert len(result.errors) == 1
+    error = result.errors[0]
+    assert isinstance(error, PageError)
+    assert "navigation timeout" in error.message
 
 
 async def test_439_challenge_waits_for_items() -> None:
@@ -327,9 +408,10 @@ async def test_439_challenge_waits_for_items() -> None:
         }
     )
 
-    listings = await scrape_pages(page, SEARCH_URL, make_settings())
+    result = await scrape(page)
 
-    assert [item.item_id for item in listings] == ["1"]
+    assert [item.item_id for item in result.listings] == ["1"]
+    assert result.errors == ()
 
 
 async def test_challenge_polls_until_items_appear() -> None:
@@ -345,9 +427,9 @@ async def test_challenge_polls_until_items_appear() -> None:
         items_after_polls=1,
     )
 
-    listings = await scrape_pages(page, SEARCH_URL, make_settings(challenge_timeout=0.05))
+    result = await scrape(page, make_settings(challenge_timeout=0.05))
 
-    assert [item.item_id for item in listings] == ["1"]
+    assert [item.item_id for item in result.listings] == ["1"]
     assert page.eval_calls == 2
 
 
@@ -363,12 +445,12 @@ async def test_challenge_resolving_to_empty_search_returns_empty() -> None:
         }
     )
 
-    listings = await scrape_pages(page, SEARCH_URL, make_settings(challenge_timeout=0.05))
+    result = await scrape(page, make_settings(challenge_timeout=0.05))
 
-    assert listings == []
+    assert result == SearchResult(())
 
 
-async def test_challenge_timeout_raises_blocked() -> None:
+async def test_challenge_timeout_collects_page_error() -> None:
     page = FakePage(
         {
             SEARCH_URL: {
@@ -380,8 +462,12 @@ async def test_challenge_timeout_raises_blocked() -> None:
         }
     )
 
-    with pytest.raises(BlockedError):
-        await scrape_pages(page, SEARCH_URL, make_settings(challenge_timeout=0.05))
+    result = await scrape(page, make_settings(challenge_timeout=0.05))
+
+    assert len(result.errors) == 1
+    error = result.errors[0]
+    assert isinstance(error, PageError)
+    assert "blocked" in error.message.lower()
 
 
 async def test_parse_search_opens_and_closes_page(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -402,9 +488,9 @@ async def test_parse_search_opens_and_closes_page(monkeypatch: pytest.MonkeyPatc
 
     monkeypatch.setattr(scraper, "open_browser", fake_open_browser)
 
-    listings = await parse_search(SEARCH_URL, make_settings())
+    result = await parse_search(SEARCH_URL, make_settings())
 
-    assert [item.item_id for item in listings] == ["1"]
+    assert [item.item_id for item in result.listings] == ["1"]
     assert closed is True
 
 
@@ -420,8 +506,7 @@ async def test_parse_search_wraps_new_page_error_and_redacts_proxy(
         yield FailingBrowser()
 
     monkeypatch.setattr(scraper, "open_browser", fake_open_browser)
-    settings = make_settings()
-    settings = settings.model_copy(
+    settings = make_settings().model_copy(
         update={"proxy": ProxyConfig.parse("socks5://proxyuser:s3cr3t@127.0.0.1:1080")}
     )
 

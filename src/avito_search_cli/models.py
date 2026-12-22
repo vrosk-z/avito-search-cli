@@ -7,8 +7,8 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True, slots=True)
 class ParsedPrice:
-    amount: int | None
-    is_from: bool = False
+    price_min: int | None
+    price_max: int | None
     unit: str | None = None
 
 
@@ -16,7 +16,36 @@ class ParsedPrice:
 class Listing:
     item_id: str
     title: str
-    price: int | None
+    price_min: int | None
+    price_max: int | None
+    price_unit: str | None
+    price_raw: str
     url: str
-    price_is_from: bool = False
-    price_unit: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PriceError:
+    item_id: str
+    url: str
+    message: str
+
+
+@dataclass(frozen=True, slots=True)
+class PageError:
+    page: int
+    url: str
+    message: str
+
+
+@dataclass(frozen=True, slots=True)
+class FatalError:
+    message: str
+
+
+type ScrapeError = PriceError | PageError | FatalError
+
+
+@dataclass(frozen=True, slots=True)
+class SearchResult:
+    listings: tuple[Listing, ...]
+    errors: tuple[ScrapeError, ...] = ()

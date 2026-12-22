@@ -1,118 +1,111 @@
-"""Render parsed listings as JSON, CSV or a text table."""
+"""Render search results as plain lines or a JSON document."""
 
 from __future__ import annotations
 
-import csv
-import io
 import json
 import os
+import re
 import stat
 import tempfile
-import unicodedata
-from collections.abc import Sequence
 from pathlib import Path
 
-from .models import Listing
+from .models import FatalError, Listing, PageError, PriceError, ScrapeError, SearchResult
 
-_CSV_COLUMNS = ("item_id", "title", "price", "price_is_from", "price_unit", "url")
-_CSV_FORMULA_PREFIXES = frozenset("=+-@\t\r")
+_WHITESPACE_RE = re.compile(r"\s+")
 
 
-def render_listings(listings: Sequence[Listing], output_format: str) -> str:
-    if output_format == "json":
-        return _render_json(listings)
-    if output_format == "csv":
-        return _render_csv(listings)
-    if output_format == "table":
-        return _render_table(listings)
-    raise ValueError(f"unsupported output format: {output_format!r}")
+def render_result(result: SearchResult, output_mode: str) -> str:
+    if output_mode == "json":
+        return _render_json(result)
+    if output_mode == "plain":
+        return _render_plain(result)
+    raise ValueError(f"unsupported output mode: {output_mode!r}")
+
+
+def _one_line(text: str) -> str:
+    return _WHITESPACE_RE.sub(" ", text).strip()
 
 
 def _listing_dict(listing: Listing) -> dict[str, object]:
     return {
         "item_id": listing.item_id,
         "title": listing.title,
-        "price": listing.price,
-        "price_is_from": listing.price_is_from,
+        "price_min": listing.price_min,
+        "price_max": listing.price_max,
         "price_unit": listing.price_unit,
+        "price_raw": listing.price_raw,
         "url": listing.url,
     }
 
 
-def _render_json(listings: Sequence[Listing]) -> str:
-    payload = [_listing_dict(listing) for listing in listings]
+def _error_dict(error: ScrapeError) -> dict[str, object]:
+    if isinstance(error, PriceError):
+        return {
+            "type": "price",
+            "item_id": error.item_id,
+            "url": error.url,
+            "message": error.message,
+        }
+    if isinstance(error, PageError):
+        return {
+            "type": "page",
+            "page": error.page,
+            "url": error.url,
+            "message": error.message,
+        }
+    if isinstance(error, FatalError):
+        return {"type": "fatal", "message": error.message}
+    raise TypeError(f"unsupported error type: {type(error).__name__}")
+
+
+def _render_json(result: SearchResult) -> str:
+    payload = {
+        "listings": [_listing_dict(listing) for listing in result.listings],
+        "errors": [_error_dict(error) for error in result.errors],
+    }
     return json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
 
 
-def _csv_safe(value: str) -> str:
-    return f"'{value}" if value and value[0] in _CSV_FORMULA_PREFIXES else value
-
-
-def _render_csv(listings: Sequence[Listing]) -> str:
-    buffer = io.StringIO()
-    writer = csv.writer(buffer, lineterminator="\n")
-    writer.writerow(_CSV_COLUMNS)
-    for listing in listings:
-        writer.writerow(
-            [
-                _csv_safe(listing.item_id),
-                _csv_safe(listing.title),
-                "" if listing.price is None else listing.price,
-                "true" if listing.price_is_from else "false",
-                "" if listing.price_unit is None else listing.price_unit,
-                _csv_safe(listing.url),
-            ]
-        )
-    return buffer.getvalue()
-
-
-def _display_width(text: str) -> int:
-    width = 0
-    for character in text:
-        if unicodedata.combining(character):
-            continue
-        width += 2 if unicodedata.east_asian_width(character) in {"W", "F"} else 1
-    return width
-
-
-def _pad(text: str, width: int, *, right: bool = False) -> str:
-    padding = " " * max(width - _display_width(text), 0)
-    return f"{padding}{text}" if right else f"{text}{padding}"
-
-
-def _price_cell(listing: Listing) -> str:
-    if listing.price is None:
-        return ""
-    cell = str(listing.price)
-    if listing.price_is_from:
-        cell = f"from {cell}"
-    if listing.price_unit is not None:
+def _format_price(listing: Listing) -> str:
+    if listing.price_min is None and listing.price_max is None:
+        cell = listing.price_raw
+    elif listing.price_min == listing.price_max:
+        cell = str(listing.price_min)
+    elif listing.price_max is None:
+        cell = f"от {listing.price_min}"
+    else:
+        cell = f"{listing.price_min}-{listing.price_max}"
+    if listing.price_unit is not None and cell:
         cell = f"{cell}/{listing.price_unit}"
-    return cell
+    return _one_line(cell)
 
 
-def _render_table(listings: Sequence[Listing]) -> str:
-    if not listings:
-        return "No listings found.\n"
-    rows = [("ID", "PRICE", "TITLE", "URL")]
-    rows.extend(
+def _plain_listing_line(listing: Listing) -> str:
+    return "\t".join(
         (
-            listing.item_id,
-            _price_cell(listing),
-            listing.title,
-            listing.url,
+            _one_line(listing.item_id),
+            _format_price(listing),
+            _one_line(listing.title),
+            _one_line(listing.url),
         )
-        for listing in listings
     )
-    widths = [max(_display_width(row[column]) for row in rows) for column in range(4)]
-    lines = []
-    for index, row in enumerate(rows):
-        lines.append(
-            f"{_pad(row[0], widths[0])}  {_pad(row[1], widths[1], right=True)}  "
-            f"{_pad(row[2], widths[2])}  {row[3]}"
-        )
-        if index == 0:
-            lines.append("  ".join("-" * width for width in widths))
+
+
+def _plain_error_line(error: ScrapeError) -> str:
+    if isinstance(error, PriceError):
+        return f"error: item {error.item_id} {error.url}: {_one_line(error.message)}"
+    if isinstance(error, PageError):
+        return f"error: page {error.page} {error.url}: {_one_line(error.message)}"
+    if isinstance(error, FatalError):
+        return f"error: {_one_line(error.message)}"
+    raise TypeError(f"unsupported error type: {type(error).__name__}")
+
+
+def _render_plain(result: SearchResult) -> str:
+    lines = [_plain_listing_line(listing) for listing in result.listings]
+    lines.extend(_plain_error_line(error) for error in result.errors)
+    if not lines:
+        return ""
     return "\n".join(lines) + "\n"
 
 
