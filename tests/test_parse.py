@@ -296,6 +296,57 @@ def test_listings_from_raw_rejects_external_links() -> None:
     assert listings[0].url == "https://www.avito.ru/moskva/item_3"
 
 
+def test_listings_from_raw_rejects_urls_with_credentials_or_unsafe_ports() -> None:
+    raw = [
+        {
+            "item_id": "1",
+            "title": "Credentials",
+            "href": "https://user:pass@avito.ru/moskva/item_1",
+            "price": "1",
+        },
+        {
+            "item_id": "2",
+            "title": "Custom port",
+            "href": "https://avito.ru:8443/moskva/item_2",
+            "price": "1",
+        },
+        {
+            "item_id": "3",
+            "title": "Broken port",
+            "href": "https://avito.ru:bad/moskva/item_3",
+            "price": "1",
+        },
+        {
+            "item_id": "4",
+            "title": "Valid",
+            "href": "/moskva/item_4",
+            "price": "1",
+            "photos": [
+                "https://user:pass@c90.img.avito.st/image/1",
+                "https://c90.img.avito.st:8443/image/2",
+                "https://c90.img.avito.st:bad/image/3",
+                "https://c90.img.avito.st/image/4",
+            ],
+        },
+        {
+            "item_id": "5",
+            "title": "Seller credentials",
+            "href": "/moskva/item_5",
+            "price": "1",
+            "seller_name": "Seller",
+            "seller_url": "https://user:pass@avito.ru/brands/1",
+        },
+    ]
+
+    listings, errors = listings_from_raw(raw)
+
+    assert errors == []
+    assert [item.item_id for item in listings] == ["4", "5"]
+    assert listings[0].photos == ("https://c90.img.avito.st/image/4",)
+    assert listings[1].seller is not None
+    assert listings[1].seller.url is None
+
+
 def test_validate_search_url() -> None:
     assert (
         validate_search_url("http://AVITO.ru/moskva?q=iphone#top")
@@ -316,6 +367,8 @@ def test_validate_search_url() -> None:
         "not-a-url",
         "https://user:pass@avito.ru/",
         "https://avito.ru:8443/",
+        "https://avito.ru:abc/",
+        "https://[::1/",
     ],
 )
 def test_validate_search_url_rejects(url: str) -> None:

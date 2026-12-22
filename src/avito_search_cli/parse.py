@@ -254,11 +254,19 @@ def extract_item_id(href: str) -> str | None:
 
 
 def _absolute_avito_url(href: str, *, keep_query: bool) -> str | None:
-    parsed = urlsplit(urljoin(BASE_URL, href))
-    host = (parsed.hostname or "").lower()
+    try:
+        parsed = urlsplit(urljoin(BASE_URL, href))
+        host = (parsed.hostname or "").lower()
+        port = parsed.port
+    except ValueError:
+        return None
     if parsed.scheme not in {"http", "https"}:
         return None
     if host != "avito.ru" and not host.endswith(".avito.ru"):
+        return None
+    if parsed.username is not None or parsed.password is not None:
+        return None
+    if port not in (None, 80, 443):
         return None
     query = parsed.query if keep_query else ""
     return urlunsplit(("https", host, parsed.path or "/", query, ""))
@@ -273,10 +281,18 @@ def _seller_url(href: str) -> str | None:
 
 
 def _image_url(value: str) -> str | None:
-    parsed = urlsplit(value)
+    try:
+        parsed = urlsplit(value)
+        host = (parsed.hostname or "").lower()
+        port = parsed.port
+    except ValueError:
+        return None
     if parsed.scheme != "https":
         return None
-    host = (parsed.hostname or "").lower()
+    if parsed.username is not None or parsed.password is not None:
+        return None
+    if port not in (None, 443):
+        return None
     if (
         host != "avito.ru"
         and not host.endswith(".avito.ru")
@@ -430,15 +446,19 @@ def listings_from_raw(
 
 
 def validate_search_url(url: str) -> str:
-    parsed = urlsplit(url.strip())
+    try:
+        parsed = urlsplit(url.strip())
+        host = (parsed.hostname or "").lower()
+        port = parsed.port
+    except ValueError as exc:
+        raise InvalidUrlError("URL is malformed") from exc
     if parsed.scheme.lower() not in {"http", "https"}:
         raise InvalidUrlError("URL must use http or https")
-    host = (parsed.hostname or "").lower()
     if host != "avito.ru" and not host.endswith(".avito.ru"):
         raise InvalidUrlError("URL must point to avito.ru")
     if parsed.username is not None or parsed.password is not None:
         raise InvalidUrlError("URL must not contain credentials")
-    if parsed.port not in (None, 80, 443):
+    if port not in (None, 80, 443):
         raise InvalidUrlError("URL must not use a non-standard port")
     return urlunsplit(("https", host, parsed.path or "/", parsed.query, ""))
 
