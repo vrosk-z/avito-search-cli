@@ -5,10 +5,11 @@ Stateless CLI parser for Avito search result pages. Loads pages with Camoufox in
 ## Features
 
 - Parses Avito search URLs across `1..100` pages via the `p` query parameter
-- Normalizes Russian price texts: thousands separators, `₽`/`руб.`/`р.`, `от`, `до`, ranges, `млн`/`млрд`/`тыс`/`к`, `договорная`/`обмен`/`цена не указана`, `бесплатно`, and per-unit suffixes such as `/мес`, `в сутки`, `в час`, `/кг`, `за шт.`
+- Normalizes Russian price texts: thousands separators, `₽`/`руб.`/`р.`, `от`, `до`, ranges, `млн`/`млрд`/`тыс`/`к`, `договорная`/`обмен`/`цена не указана`, `бесплатно`, and per-unit suffixes such as `/мес`, `в сутки`, `в час`, `/кг`, `за шт.`, `за погонный метр`, `за м²`, `/куб.м`
 - Preserves the original price text in `price_raw`; an unrecognized price keeps the listing and adds a `price` error instead of aborting the run
 - Deduplicates listings by numeric Avito item id and stops on empty pages or pages with no new items
 - Stops pagination on the first page error and keeps listings from earlier pages in the output
+- Retries transient page failures with exponential backoff and jitter
 - `--plain` line-oriented output (default) and `--json` document with `listings` and `errors` arrays
 - Optional `http`, `https`, or `socks5` proxy (credentials are redacted from error messages)
 - Waits for Avito's HTTP 439 browser check to resolve; reports block and captcha pages as errors
@@ -50,6 +51,12 @@ uv run avito-search-cli "https://www.avito.ru/moskva?q=iphone" \
 | `--timeout SECONDS` | `60` | Page navigation timeout |
 | `--delay SECONDS` | `1` | Pause between pages |
 | `--challenge-timeout SECONDS` | `60` | Wait for Avito's browser check |
+| `--selector-timeout SECONDS` | `15` | Wait for listing cards |
+| `--retries N` | `2` | Retry attempts per page after transient failures |
+| `--backoff SECONDS` | `1` | Base retry backoff delay |
+| `--backoff-factor FACTOR` | `2` | Retry backoff multiplier |
+| `--max-backoff SECONDS` | `30` | Maximum retry backoff delay |
+| `--backoff-jitter FRACTION` | `0.25` | Random jitter fraction added to retry backoff, `0..1` |
 
 `--plain` and `--json` are mutually exclusive.
 
@@ -65,6 +72,17 @@ Also read from `.env`. CLI flags take precedence.
 | `AVITO_SELECTOR_TIMEOUT_S` | `15` | Wait for listing cards |
 | `AVITO_CHALLENGE_TIMEOUT_S` | `60` | Browser check timeout |
 | `AVITO_DELAY_S` | `1` | Pause between pages |
+| `AVITO_RETRIES` | `2` | Retry attempts per page |
+| `AVITO_RETRY_BACKOFF_S` | `1` | Base retry backoff delay |
+| `AVITO_RETRY_BACKOFF_FACTOR` | `2` | Retry backoff multiplier |
+| `AVITO_RETRY_MAX_BACKOFF_S` | `30` | Maximum retry backoff delay |
+| `AVITO_RETRY_JITTER` | `0.25` | Random jitter fraction, `0..1` |
+
+### Retries and backoff
+
+A page is retried up to `--retries` additional times on transient failures: navigation and timeout errors, page parse errors, HTTP `408`, `429`, and `5xx`. Blocked pages, captcha challenges, and other `4xx` responses are not retried.
+
+The delay before the next attempt is `min(max_backoff, backoff * factor^(attempt - 1))`, multiplied by `1 + random(0, jitter)` and capped at `max_backoff`.
 
 ## Output
 
@@ -116,7 +134,7 @@ Error objects have one of three shapes:
 - `от 1 000 до 5 000 ₽` or `1 000-5 000 ₽`: `price_min = 1000`, `price_max = 5000`
 - `договорная`, `обмен`, `торг`, `цена не указана`: `price_min = null`, `price_max = null`, source kept in `price_raw`
 - `бесплатно`: `price_min = 0`, `price_max = 0`
-- `price_unit` is one of `year`, `month`, `week`, `day`, `hour`, `kg`, `km`, `item`, or `null`
+- `price_unit` is one of `year`, `month`, `week`, `day`, `hour`, `kg`, `km`, `item`, `linear_meter`, `square_meter`, `cubic_meter`, or `null`
 - fractional rubles are rounded half up
 - `price_raw` keeps the visible price text from the listing card (for example `77 000 ₽` with non-breaking spaces), falling back to the meta price content when the visible text is empty
 
@@ -147,14 +165,23 @@ Integration test against a local HTTP server with a synthetic Avito page (requir
 uv run pytest -m integration
 ```
 
+Live test against one real Avito iPhone search page through Camoufox (requires network and `uv run camoucat fetch`):
+
+```bash
+uv run pytest -m live
+```
+
+The live test fails with a list of invalid listings or parser errors. If Avito blocks the request or the network times out, it is skipped with the exact reason instead of passing silently.
+
 ## Limitations
 
 - Avito markup is not a stable API; selector changes produce a `page` error.
 - Unrecognized price texts are preserved in `price_raw` with `price_min`/`price_max` set to `null` and reported as `price` errors; the run continues.
 - Anti-bot blocking depends on IP reputation and request rate; use a proxy for repeated runs.
 - Pagination stops on the first failed page; listings from earlier pages are still written.
+- Retries cover transient page failures only; blocked pages and captcha challenges are reported without retrying.
 - Search result pages only: does not open individual listings or persist state between runs.
-- The integration test is not part of CI; run it locally after `uv run camoucat fetch`.
+- Integration and live tests are not part of CI; run them locally after `uv run camoucat fetch`.
 
 ## License
 

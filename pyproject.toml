@@ -50,6 +50,9 @@ DEP002 = ["camoucat"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
-markers = ["integration: launches the real Camoufox browser"]
-addopts = "-m 'not integration'"
+markers = [
+    "integration: launches the real Camoufox browser against a local server",
+    "live: hits the real Avito site through Camoufox",
+]
+addopts = "-m 'not integration and not live'"
 timeout = 60

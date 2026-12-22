@@ -84,6 +84,48 @@ def build_parser() -> _ArgumentParser:
         metavar="SECONDS",
         help="time to wait for the browser check to finish (default: 60)",
     )
+    parser.add_argument(
+        "--selector-timeout",
+        type=float,
+        default=None,
+        metavar="SECONDS",
+        help="wait for listing cards (default: 15)",
+    )
+    parser.add_argument(
+        "--retries",
+        type=int,
+        default=None,
+        metavar="N",
+        help="retry attempts per page after transient failures (default: 2)",
+    )
+    parser.add_argument(
+        "--backoff",
+        type=float,
+        default=None,
+        metavar="SECONDS",
+        help="base retry backoff delay (default: 1)",
+    )
+    parser.add_argument(
+        "--backoff-factor",
+        type=float,
+        default=None,
+        metavar="FACTOR",
+        help="retry backoff multiplier (default: 2)",
+    )
+    parser.add_argument(
+        "--max-backoff",
+        type=float,
+        default=None,
+        metavar="SECONDS",
+        help="maximum retry backoff delay (default: 30)",
+    )
+    parser.add_argument(
+        "--backoff-jitter",
+        type=float,
+        default=None,
+        metavar="FRACTION",
+        help="random jitter fraction added to retry backoff, 0..1 (default: 0.25)",
+    )
     return parser
 
 
@@ -101,6 +143,12 @@ class _SettingsOverrides(TypedDict, total=False):
     timeout_s: float
     delay_s: float
     challenge_timeout_s: float
+    selector_timeout_s: float
+    retries: int
+    retry_backoff_s: float
+    retry_backoff_factor: float
+    retry_max_backoff_s: float
+    retry_jitter: float
 
 
 def _settings_with_defaults(**overrides: Unpack[_SettingsOverrides]) -> Settings:
@@ -119,6 +167,18 @@ def _build_settings(args: argparse.Namespace) -> Settings:
         overrides["delay_s"] = args.delay
     if args.challenge_timeout is not None:
         overrides["challenge_timeout_s"] = args.challenge_timeout
+    if args.selector_timeout is not None:
+        overrides["selector_timeout_s"] = args.selector_timeout
+    if args.retries is not None:
+        overrides["retries"] = args.retries
+    if args.backoff is not None:
+        overrides["retry_backoff_s"] = args.backoff
+    if args.backoff_factor is not None:
+        overrides["retry_backoff_factor"] = args.backoff_factor
+    if args.max_backoff is not None:
+        overrides["retry_max_backoff_s"] = args.max_backoff
+    if args.backoff_jitter is not None:
+        overrides["retry_jitter"] = args.backoff_jitter
     return _settings_with_defaults(**overrides)
 
 

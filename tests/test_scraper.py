@@ -13,7 +13,7 @@ from avito_search_cli import scraper
 from avito_search_cli.config import ProxyConfig, Settings
 from avito_search_cli.errors import BrowserError
 from avito_search_cli.models import PageError, PriceError, SearchResult
-from avito_search_cli.scraper import parse_search, scrape_pages
+from avito_search_cli.scraper import _retry_delay, parse_search, scrape_pages
 
 SEARCH_URL = "https://www.avito.ru/moskva?q=iphone"
 PAGE2_URL = f"{SEARCH_URL}&p=2"
@@ -86,6 +86,19 @@ class FakePage:
         return self.current.get("title", "Авито")
 
 
+@dataclass
+class FlakyNavigationPage(FakePage):
+    failures: int = 0
+    goto_attempts: int = 0
+
+    async def goto(self, url: str, **kwargs: object) -> FakeResponse:
+        self.goto_attempts += 1
+        if self.goto_attempts <= self.failures:
+            self.visited.append(url)
+            raise PlaywrightTimeoutError("navigation timeout")
+        return await super().goto(url, **kwargs)
+
+
 class ChallengeToEmptyPage(FakePage):
     async def title(self) -> str:
         if self.eval_calls < 2:
@@ -98,13 +111,27 @@ class ChallengeToEmptyPage(FakePage):
         return "По вашему запросу ничего не найдено"
 
 
-def make_settings(*, pages: int = 1, challenge_timeout: float = 5.0) -> Settings:
+def make_settings(
+    *,
+    pages: int = 1,
+    challenge_timeout: float = 5.0,
+    retries: int = 0,
+    retry_backoff_s: float = 0.0,
+    retry_backoff_factor: float = 2.0,
+    retry_max_backoff_s: float = 30.0,
+    retry_jitter: float = 0.0,
+) -> Settings:
     return Settings(
         pages=pages,
         delay_s=0,
         timeout_s=5,
         selector_timeout_s=1,
         challenge_timeout_s=challenge_timeout,
+        retries=retries,
+        retry_backoff_s=retry_backoff_s,
+        retry_backoff_factor=retry_backoff_factor,
+        retry_max_backoff_s=retry_max_backoff_s,
+        retry_jitter=retry_jitter,
     )
 
 
@@ -468,6 +495,122 @@ async def test_challenge_timeout_collects_page_error() -> None:
     error = result.errors[0]
     assert isinstance(error, PageError)
     assert "blocked" in error.message.lower()
+
+
+async def test_retries_transient_navigation_error_and_succeeds() -> None:
+    page = FlakyNavigationPage(
+        {SEARCH_URL: {"items": [card("1")]}},
+        failures=1,
+    )
+
+    result = await scrape(
+        page,
+        make_settings(retries=1, retry_backoff_s=0.0, retry_jitter=0.0),
+    )
+
+    assert [item.item_id for item in result.listings] == ["1"]
+    assert result.errors == ()
+    assert page.goto_attempts == 2
+
+
+async def test_retries_exhausted_collects_page_error() -> None:
+    page = FlakyNavigationPage(
+        {SEARCH_URL: {"items": [card("1")]}},
+        failures=5,
+    )
+
+    result = await scrape(
+        page,
+        make_settings(retries=2, retry_backoff_s=0.0, retry_jitter=0.0),
+    )
+
+    assert result.listings == ()
+    assert len(result.errors) == 1
+    assert isinstance(result.errors[0], PageError)
+    assert page.goto_attempts == 3
+
+
+async def test_http_5xx_is_retried() -> None:
+    page = FakePage({SEARCH_URL: {"status": 500, "items": []}})
+
+    result = await scrape(
+        page,
+        make_settings(retries=2, retry_backoff_s=0.0, retry_jitter=0.0),
+    )
+
+    assert len(result.errors) == 1
+    assert isinstance(result.errors[0], PageError)
+    assert len(page.visited) == 3
+
+
+async def test_http_404_is_not_retried() -> None:
+    page = FakePage({SEARCH_URL: {"status": 404, "items": []}})
+
+    result = await scrape(
+        page,
+        make_settings(retries=2, retry_backoff_s=0.0, retry_jitter=0.0),
+    )
+
+    assert len(result.errors) == 1
+    assert len(page.visited) == 1
+
+
+async def test_page_parse_error_is_retried() -> None:
+    page = FakePage({SEARCH_URL: {"items": [], "title": "Avito", "body": "something else"}})
+
+    result = await scrape(
+        page,
+        make_settings(retries=2, retry_backoff_s=0.0, retry_jitter=0.0),
+    )
+
+    assert len(result.errors) == 1
+    assert len(page.visited) == 3
+
+
+async def test_blocked_error_is_not_retried() -> None:
+    page = FakePage(
+        {SEARCH_URL: {"items": [], "title": "Доступ ограничен", "body": "Проблема с IP"}}
+    )
+
+    result = await scrape(
+        page,
+        make_settings(retries=2, retry_backoff_s=0.0, retry_jitter=0.0),
+    )
+
+    assert len(result.errors) == 1
+    assert len(page.visited) == 1
+
+
+def test_retry_delay_uses_exponential_backoff_and_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = make_settings(
+        retries=5,
+        retry_backoff_s=1.0,
+        retry_backoff_factor=2.0,
+        retry_max_backoff_s=5.0,
+        retry_jitter=0.0,
+    )
+
+    assert [_retry_delay(settings, attempt) for attempt in range(1, 6)] == [
+        1.0,
+        2.0,
+        4.0,
+        5.0,
+        5.0,
+    ]
+
+    jittered = make_settings(
+        retries=5,
+        retry_backoff_s=1.0,
+        retry_backoff_factor=2.0,
+        retry_max_backoff_s=5.0,
+        retry_jitter=0.5,
+    )
+    monkeypatch.setattr(scraper._RNG, "uniform", lambda low, high: high)
+
+    assert _retry_delay(jittered, 1) == 1.5
+    assert _retry_delay(jittered, 3) == 5.0
 
 
 async def test_parse_search_opens_and_closes_page(monkeypatch: pytest.MonkeyPatch) -> None:

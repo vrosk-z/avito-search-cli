@@ -71,10 +71,29 @@ _UNIT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\s*(?:/|в|за)\s*(?:недел(?:ю|и|ь))\s*$"), "week"),
     (re.compile(r"\s*(?:/|в|за)\s*(?:сутки|суток|день|дня|дней)\s*$"), "day"),
     (re.compile(r"\s*(?:/|в|за)\s*(?:час(?:а|ов)?)\s*$"), "hour"),
+    (
+        re.compile(r"\s*(?:/|за)\s*(?:погонн(?:ый|ого|ых)\s+)?метр(?:а|ов)?\s*$"),
+        "linear_meter",
+    ),
+    (
+        re.compile(
+            r"\s*(?:/|за)\s*(?:квадратн(?:ый|ого|ых)\s+метр(?:а|ов)?"
+            r"|кв\.?\s*м\.?|м2|м²)\s*$"
+        ),
+        "square_meter",
+    ),
+    (
+        re.compile(
+            r"\s*(?:/|за)\s*(?:кубическ(?:ий|ого|их)\s+метр(?:а|ов)?"
+            r"|куб\.?\s*м\.?|м3|м³)\s*$"
+        ),
+        "cubic_meter",
+    ),
     (re.compile(r"\s*(?:/|за)\s*(?:кг|килограмм(?:а|ов)?)\s*$"), "kg"),
     (re.compile(r"\s*(?:/|за)\s*(?:км|километр(?:а|ов)?)\s*$"), "km"),
     (re.compile(r"\s*(?:/|за)\s*(?:шт(?:ук[аиу]?|\.)?)\s*$"), "item"),
 )
+PRICE_UNITS = frozenset(unit for _, unit in _UNIT_PATTERNS)
 
 BLOCK_MARKERS = (
     "доступ ограничен",

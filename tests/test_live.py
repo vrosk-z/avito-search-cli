@@ -1,0 +1,92 @@
+"""Opt-in live test against the real Avito search page."""
+
+from __future__ import annotations
+
+import json
+from urllib.parse import urlsplit
+
+import pytest
+
+from avito_search_cli.config import Settings
+from avito_search_cli.models import FatalError, PageError, PriceError, SearchResult
+from avito_search_cli.output import render_result
+from avito_search_cli.parse import PRICE_UNITS
+from avito_search_cli.scraper import parse_search
+
+pytestmark = pytest.mark.live
+
+LIVE_URL = "https://www.avito.ru/moskva?q=iphone"
+_ENVIRONMENT_ERROR_PREFIXES = (
+    "Avito blocked the request",
+    "failed to load",
+    "HTTP 403",
+    "HTTP 408",
+    "HTTP 429",
+    "HTTP 5",
+)
+
+
+def _is_environment_error(error: PageError) -> bool:
+    return error.message.startswith(_ENVIRONMENT_ERROR_PREFIXES)
+
+
+def _validate_result(result: SearchResult) -> list[str]:
+    problems: list[str] = []
+    for listing in result.listings:
+        prefix = f"item {listing.item_id!r}: "
+        if not listing.item_id.isdigit():
+            problems.append(prefix + "item_id is not numeric")
+        if not listing.title.strip():
+            problems.append(prefix + "title is empty")
+        parsed_url = urlsplit(listing.url)
+        host = (parsed_url.hostname or "").lower()
+        if parsed_url.scheme != "https" or (host != "avito.ru" and not host.endswith(".avito.ru")):
+            problems.append(prefix + f"invalid url {listing.url!r}")
+        if listing.price_min is not None and listing.price_min < 0:
+            problems.append(prefix + f"negative price_min {listing.price_min}")
+        if listing.price_max is not None and listing.price_max < 0:
+            problems.append(prefix + f"negative price_max {listing.price_max}")
+        if listing.price_min is None and listing.price_max is not None:
+            problems.append(prefix + "price_max is set without price_min")
+        if (
+            listing.price_min is not None
+            and listing.price_max is not None
+            and listing.price_min > listing.price_max
+        ):
+            problems.append(
+                prefix + f"price_min {listing.price_min} exceeds price_max {listing.price_max}"
+            )
+        if listing.price_unit is not None and listing.price_unit not in PRICE_UNITS:
+            problems.append(prefix + f"unknown price_unit {listing.price_unit!r}")
+        if (
+            listing.price_min is None
+            and listing.price_max is None
+            and not listing.price_raw.strip()
+        ):
+            problems.append(prefix + "unpriced listing has empty price_raw")
+    for error in result.errors:
+        if isinstance(error, PriceError):
+            problems.append(f"price error item {error.item_id}: {error.message}")
+        elif isinstance(error, PageError):
+            problems.append(f"page error page {error.page} {error.url}: {error.message}")
+        elif isinstance(error, FatalError):
+            problems.append(f"fatal error: {error.message}")
+    return problems
+
+
+@pytest.mark.timeout(240)
+async def test_live_iphone_search_is_valid() -> None:
+    settings = Settings(pages=1, delay_s=0)
+    result = await parse_search(LIVE_URL, settings)
+    environment_errors = [
+        error
+        for error in result.errors
+        if isinstance(error, PageError) and _is_environment_error(error)
+    ]
+    if environment_errors:
+        pytest.skip(f"Avito blocked or network failed: {environment_errors[0].message}")
+    assert result.listings, "live search returned no listings and no environment error"
+    problems = _validate_result(result)
+    payload = json.loads(render_result(result, "json"))
+    assert set(payload) == {"listings", "errors"}
+    assert not problems, "live validation failed:\n" + "\n".join(problems[:20])

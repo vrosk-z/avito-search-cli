@@ -89,6 +89,11 @@ class Settings(BaseSettings):
     selector_timeout_s: float = Field(default=15.0, gt=0)
     challenge_timeout_s: float = Field(default=60.0, gt=0)
     delay_s: float = Field(default=1.0, ge=0)
+    retries: int = Field(default=2, ge=0)
+    retry_backoff_s: float = Field(default=1.0, ge=0)
+    retry_backoff_factor: float = Field(default=2.0, ge=1)
+    retry_max_backoff_s: float = Field(default=30.0, ge=0)
+    retry_jitter: float = Field(default=0.25, ge=0, le=1)
 
     @field_validator("proxy", mode="before")
     @classmethod

@@ -67,6 +67,12 @@ def test_settings_reads_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AVITO_PROXY", "socks5://user:pass@127.0.0.1:1080")
     monkeypatch.setenv("AVITO_PAGES", "2")
     monkeypatch.setenv("AVITO_DELAY_S", "0")
+    monkeypatch.setenv("AVITO_RETRIES", "3")
+    monkeypatch.setenv("AVITO_RETRY_BACKOFF_S", "0.5")
+    monkeypatch.setenv("AVITO_RETRY_BACKOFF_FACTOR", "3")
+    monkeypatch.setenv("AVITO_RETRY_MAX_BACKOFF_S", "10")
+    monkeypatch.setenv("AVITO_RETRY_JITTER", "0")
+    monkeypatch.setenv("AVITO_SELECTOR_TIMEOUT_S", "7")
 
     settings = Settings()
 
@@ -74,6 +80,12 @@ def test_settings_reads_env(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.proxy.server == "socks5://127.0.0.1:1080"
     assert settings.pages == 2
     assert settings.delay_s == 0
+    assert settings.retries == 3
+    assert settings.retry_backoff_s == 0.5
+    assert settings.retry_backoff_factor == 3
+    assert settings.retry_max_backoff_s == 10
+    assert settings.retry_jitter == 0
+    assert settings.selector_timeout_s == 7
 
 
 def test_settings_rejects_invalid_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -93,3 +105,22 @@ def test_settings_rejects_non_finite_timeouts(value: float) -> None:
         Settings(timeout_s=value)
     with pytest.raises(ValidationError):
         Settings(delay_s=value)
+    with pytest.raises(ValidationError):
+        Settings(retry_backoff_s=value)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"retries": -1},
+        {"retry_backoff_s": -0.1},
+        {"retry_backoff_factor": 0.5},
+        {"retry_max_backoff_s": -1},
+        {"retry_jitter": -0.1},
+        {"retry_jitter": 1.1},
+        {"selector_timeout_s": 0},
+    ],
+)
+def test_settings_rejects_invalid_retry_config(kwargs: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        Settings.model_validate(kwargs)

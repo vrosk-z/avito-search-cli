@@ -14,6 +14,11 @@ def _isolated_settings_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> N
         "AVITO_SELECTOR_TIMEOUT_S",
         "AVITO_CHALLENGE_TIMEOUT_S",
         "AVITO_DELAY_S",
+        "AVITO_RETRIES",
+        "AVITO_RETRY_BACKOFF_S",
+        "AVITO_RETRY_BACKOFF_FACTOR",
+        "AVITO_RETRY_MAX_BACKOFF_S",
+        "AVITO_RETRY_JITTER",
     ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.chdir(tmp_path)

@@ -290,6 +290,14 @@ def test_cli_rejects_non_finite_timeout(value: str, capsys: pytest.CaptureFixtur
     assert "invalid configuration" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("value", ["inf", "-inf", "nan"])
+def test_cli_rejects_non_finite_backoff(value: str, capsys: pytest.CaptureFixture[str]) -> None:
+    code = cli.main([SEARCH_URL, f"--backoff={value}"])
+
+    assert code == 2
+    assert "invalid configuration" in capsys.readouterr().err
+
+
 def test_cli_redacts_proxy_credentials_from_errors(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -363,6 +371,18 @@ def test_cli_passes_flags_to_settings(monkeypatch: pytest.MonkeyPatch) -> None:
             "0.5",
             "--challenge-timeout",
             "45",
+            "--selector-timeout",
+            "7",
+            "--retries",
+            "4",
+            "--backoff",
+            "0.25",
+            "--backoff-factor",
+            "3",
+            "--max-backoff",
+            "12",
+            "--backoff-jitter",
+            "0.1",
             "--proxy",
             "socks5://127.0.0.1:1080",
         ]
@@ -375,5 +395,11 @@ def test_cli_passes_flags_to_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.timeout_s == 30
     assert settings.delay_s == 0.5
     assert settings.challenge_timeout_s == 45
+    assert settings.selector_timeout_s == 7
+    assert settings.retries == 4
+    assert settings.retry_backoff_s == 0.25
+    assert settings.retry_backoff_factor == 3
+    assert settings.retry_max_backoff_s == 12
+    assert settings.retry_jitter == 0.1
     assert settings.proxy is not None
     assert settings.proxy.server == "socks5://127.0.0.1:1080"

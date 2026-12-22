@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable
+from secrets import SystemRandom
 from typing import Literal, Protocol
 
 from playwright.async_api import Error as PlaywrightError
@@ -34,6 +35,7 @@ from .parse import (
 BODY_TEXT_JS = "() => document.body ? document.body.innerText : ''"
 CHALLENGE_STATUS = 439
 CHALLENGE_POLL_S = 1.0
+_RNG = SystemRandom()
 
 
 class ResponseLike(Protocol):
@@ -201,13 +203,51 @@ async def _extract_page(
     return listings, price_errors
 
 
+def _is_retryable(error: AvitoError) -> bool:
+    if isinstance(error, (NavigationError, PageParseError)):
+        return True
+    if isinstance(error, HttpStatusError):
+        return error.status in {408, 429} or 500 <= error.status < 600
+    return False
+
+
+def _retry_delay(settings: Settings, failed_attempt: int) -> float:
+    delay = settings.retry_backoff_s
+    for _ in range(1, failed_attempt):
+        if delay >= settings.retry_max_backoff_s:
+            break
+        delay *= settings.retry_backoff_factor
+    delay = min(delay, settings.retry_max_backoff_s)
+    if settings.retry_jitter > 0:
+        delay = min(
+            delay * (1 + _RNG.uniform(0, settings.retry_jitter)), settings.retry_max_backoff_s
+        )
+    return delay
+
+
+async def _extract_page_with_retries(
+    page: PageLike, url: str, settings: Settings
+) -> tuple[list[Listing], list[PriceError]]:
+    attempt = 0
+    while True:
+        attempt += 1
+        try:
+            return await _extract_page(page, url, settings)
+        except AvitoError as exc:
+            if attempt > settings.retries or not _is_retryable(exc):
+                raise
+            delay = _retry_delay(settings, attempt)
+            if delay > 0:
+                await asyncio.sleep(delay)
+
+
 async def scrape_pages(page: PageLike, url: str, settings: Settings) -> SearchResult:
     seen: dict[str, Listing] = {}
     errors: list[ScrapeError] = []
     for index in range(1, settings.pages + 1):
         target = page_url(url, index)
         try:
-            listings, price_errors = await _extract_page(page, target, settings)
+            listings, price_errors = await _extract_page_with_retries(page, target, settings)
         except AvitoError as exc:
             errors.append(PageError(page=index, url=target, message=str(exc)))
             break
