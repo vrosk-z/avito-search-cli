@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 
@@ -105,6 +107,25 @@ def test_settings_default_delay_is_three_seconds() -> None:
     settings = Settings()
     assert settings.delay_s == 3.0
     assert settings.pages_from is None
+    assert settings.profile_dir is None
+    assert settings.headless is True
+
+
+def test_settings_reads_profile_and_headless(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("AVITO_PROFILE_DIR", str(tmp_path / "profile"))
+    monkeypatch.setenv("AVITO_HEADLESS", "false")
+
+    settings = Settings()
+
+    assert settings.profile_dir == tmp_path / "profile"
+    assert settings.headless is False
+
+
+def test_settings_accepts_empty_profile_dir_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AVITO_PROFILE_DIR", "")
+    assert Settings().profile_dir is None
 
 
 @pytest.mark.parametrize("value", [float("inf"), float("-inf"), float("nan")])

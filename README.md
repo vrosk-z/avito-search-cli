@@ -15,6 +15,7 @@ Stateless CLI parser for Avito search result pages. Loads pages with Camoufox in
 - Default pause between pages is `3` seconds to reduce IP rate limiting
 - `--plain` line-oriented output (default) and `--json` document with `requested_pages`, `stop_reason`, `pages`, and `errors`
 - Optional `http`, `https`, or `socks5` proxy (credentials are redacted from error messages)
+- Optional persistent browser profile via `--profile-dir`; `--open-browser` opens a browser without parsing, `--headful` shows the window for manual login
 - Waits for Avito's HTTP 439 browser check to resolve; reports block and captcha pages as errors
 
 ## Requirements
@@ -40,6 +41,8 @@ uv run avito-search-cli "https://www.avito.ru/moskva?q=iphone" --pages 2 --pages
 uv run avito-search-cli "https://www.avito.ru/moskva?q=iphone" --json --output listings.json
 uv run avito-search-cli "https://www.avito.ru/moskva?q=iphone" \
   --proxy "socks5://user:password@proxy.example:1080"
+uv run avito-search-cli --profile-dir local/avito-profile --open-browser --headful
+uv run avito-search-cli --profile-dir local/avito-profile "https://www.avito.ru/moskva?q=iphone" --json
 ```
 
 ### Flags
@@ -49,6 +52,10 @@ uv run avito-search-cli "https://www.avito.ru/moskva?q=iphone" \
 | `url` | required | Avito search URL (`avito.ru` or subdomain; HTTP normalized to HTTPS) |
 | `--pages N` | `1` | Pages to fetch (`1..100`) |
 | `--pages-from N` | URL `p` or `1` | First page number (`1..100`); overrides `p` in URL |
+| `--profile-dir DIR` | none | Persistent browser profile directory for cookies and login state |
+| `--open-browser` | no | Open browser and wait until the window is closed; does not parse |
+| `--headless` | yes | Run browser without a window |
+| `--headful` | no | Show the browser window; mutually exclusive with `--headless` |
 | `--proxy URL` | none | Proxy URL (overrides `AVITO_PROXY`) |
 | `--plain` | yes | One line per listing and one `error:` line per error |
 | `--json` | no | JSON document with `requested_pages`, `stop_reason`, `pages`, and `errors` |
@@ -72,6 +79,8 @@ Also read from `.env`. CLI flags take precedence.
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `AVITO_PROXY` | empty | Proxy URL |
+| `AVITO_PROFILE_DIR` | empty | Persistent browser profile directory |
+| `AVITO_HEADLESS` | `true` | Set `false` to show the browser window |
 | `AVITO_PAGES` | `1` | Pages to fetch |
 | `AVITO_PAGES_FROM` | unset | First page number; overrides `p` in URL |
 | `AVITO_TIMEOUT_S` | `60` | Navigation timeout |
@@ -83,6 +92,18 @@ Also read from `.env`. CLI flags take precedence.
 | `AVITO_RETRY_BACKOFF_FACTOR` | `2` | Retry backoff multiplier |
 | `AVITO_RETRY_MAX_BACKOFF_S` | `30` | Maximum retry backoff delay |
 | `AVITO_RETRY_JITTER` | `0.25` | Random jitter fraction, `0..1` |
+
+### Persistent profile and browser mode
+
+`--profile-dir DIR` launches Camoufox with a persistent Firefox profile, so cookies and a logged-in Avito session survive between runs. The directory is created with mode `0700` when missing; keep it private and inside `local/` when working from the repository.
+
+To log in manually, open the browser and wait until you close the window:
+
+```bash
+uv run avito-search-cli --profile-dir local/avito-profile --open-browser --headful
+```
+
+`--open-browser` does not parse listings and accepts an optional Avito URL; without it the browser opens on an empty page. Close the browser window to exit. Later runs with the same `--profile-dir` are headless by default and reuse the saved session. `--headful` also works for normal parsing runs to watch the browser window.
 
 ### Retries and backoff
 

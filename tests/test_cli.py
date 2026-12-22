@@ -443,8 +443,9 @@ def test_cli_output_write_error_json_goes_to_stderr(
     assert "failed to write output" in payload["errors"][0]["message"]
 
 
-def test_cli_passes_flags_to_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_cli_passes_flags_to_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     seen: dict[str, object] = {}
+    profile = tmp_path / "profile"
 
     async def fake_parse_search(url: str, settings: object) -> SearchResult:
         seen["settings"] = settings
@@ -459,6 +460,9 @@ def test_cli_passes_flags_to_settings(monkeypatch: pytest.MonkeyPatch) -> None:
             "2",
             "--pages-from",
             "3",
+            "--profile-dir",
+            str(profile),
+            "--headful",
             "--timeout",
             "30",
             "--delay",
@@ -487,6 +491,8 @@ def test_cli_passes_flags_to_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     assert isinstance(settings, Settings)
     assert settings.pages == 2
     assert settings.pages_from == 3
+    assert settings.profile_dir == profile
+    assert settings.headless is False
     assert settings.timeout_s == 30
     assert settings.delay_s == 0.5
     assert settings.challenge_timeout_s == 45
@@ -498,3 +504,68 @@ def test_cli_passes_flags_to_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.retry_jitter == 0.1
     assert settings.proxy is not None
     assert settings.proxy.server == "socks5://127.0.0.1:1080"
+
+
+def test_cli_open_browser_mode_skips_parsing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    seen: dict[str, object] = {}
+    profile = tmp_path / "profile"
+
+    async def fake_open_browser_session(url: str | None, settings: object) -> None:
+        seen["url"] = url
+        seen["settings"] = settings
+
+    monkeypatch.setattr(cli, "open_browser_session", fake_open_browser_session)
+
+    code = cli.main(["--open-browser", "--profile-dir", str(profile), "--headful"])
+
+    assert code == 0
+    assert seen["url"] is None
+    settings = seen["settings"]
+    assert isinstance(settings, Settings)
+    assert settings.profile_dir == profile
+    assert settings.headless is False
+    assert capsys.readouterr().out == ""
+
+
+def test_cli_open_browser_validates_url(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    seen: dict[str, object] = {}
+
+    async def fake_open_browser_session(url: str | None, settings: object) -> None:
+        seen["url"] = url
+
+    monkeypatch.setattr(cli, "open_browser_session", fake_open_browser_session)
+
+    code = cli.main(["--open-browser", "https://www.avito.ru/"])
+
+    assert code == 0
+    assert seen["url"] == "https://www.avito.ru/"
+    assert capsys.readouterr().out == ""
+
+
+def test_cli_open_browser_rejects_non_avito_url(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    async def fake_open_browser_session(url: str | None, settings: object) -> None:
+        raise AssertionError("browser must not open for an invalid URL")
+
+    monkeypatch.setattr(cli, "open_browser_session", fake_open_browser_session)
+
+    code = cli.main(["--open-browser", "https://example.com/"])
+
+    assert code == 1
+    captured = capsys.readouterr()
+    assert "error: URL must point to avito.ru" in captured.out
+
+
+def test_cli_requires_url_without_open_browser(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main([])
+
+    assert exc_info.value.code == 2
+    assert "url" in capsys.readouterr().err

@@ -1,12 +1,18 @@
 from __future__ import annotations
 
+import asyncio
 import threading
+import time
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
+from playwright.async_api import Browser, BrowserContext
 
-from avito_search_cli.browser import open_browser
+from avito_search_cli import browser as browser_module
+from avito_search_cli.browser import open_browser, open_browser_session
 from avito_search_cli.config import Settings
 from avito_search_cli.models import Seller
 from avito_search_cli.scraper import scrape_pages
@@ -79,6 +85,65 @@ async def test_camoufox_headless_extracts_local_page() -> None:
         assert listings[1].price_raw == "Цена не указана"
         assert listings[1].seller is None
         assert listings[1].photos == ()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+async def test_persistent_profile_keeps_cookies(tmp_path: Path) -> None:
+    server, url = _serve()
+    profile = tmp_path / "profile"
+    settings = Settings(profile_dir=profile, delay_s=0, timeout_s=30)
+    try:
+        async with open_browser(settings) as browser:
+            assert isinstance(browser, BrowserContext)
+            page = browser.pages[0]
+            await page.goto(url, wait_until="domcontentloaded")
+            await browser.add_cookies(
+                [{"name": "probe", "value": "1", "url": url, "expires": time.time() + 3600}]
+            )
+            await page.close()
+
+        async with open_browser(settings) as browser:
+            assert isinstance(browser, BrowserContext)
+            cookies = await browser.cookies(url)
+            assert any(cookie["name"] == "probe" and cookie["value"] == "1" for cookie in cookies)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+async def test_open_browser_session_exits_when_page_closes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    server, url = _serve()
+    profile = tmp_path / "profile"
+    settings = Settings(profile_dir=profile, delay_s=0, timeout_s=30)
+    real_open_browser = open_browser
+
+    @asynccontextmanager
+    async def closing_open_browser(
+        settings: Settings,
+    ) -> AsyncGenerator[Browser | BrowserContext]:
+        async with real_open_browser(settings) as browser:
+
+            async def close_later() -> None:
+                assert isinstance(browser, BrowserContext)
+                page = browser.pages[0]
+                await page.wait_for_url(url)
+                await page.wait_for_load_state("domcontentloaded")
+                await asyncio.sleep(0.1)
+                await page.close()
+
+            task = asyncio.create_task(close_later())
+            try:
+                yield browser
+            finally:
+                task.cancel()
+
+    monkeypatch.setattr(browser_module, "open_browser", closing_open_browser)
+    try:
+        await asyncio.wait_for(open_browser_session(url, settings), timeout=15)
     finally:
         server.shutdown()
         server.server_close()

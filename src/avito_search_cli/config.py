@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from urllib.parse import quote, quote_plus, unquote, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
@@ -84,6 +85,8 @@ class Settings(BaseSettings):
     )
 
     proxy: ProxyConfig | None = None
+    profile_dir: Path | None = None
+    headless: bool = True
     pages: int = Field(default=1, ge=1, le=100)
     pages_from: int | None = Field(default=None, ge=1, le=100)
     timeout_s: float = Field(default=60.0, gt=0)
@@ -102,4 +105,14 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             stripped = value.strip()
             return ProxyConfig.parse(stripped) if stripped else None
+        return value
+
+    @field_validator("profile_dir", mode="before")
+    @classmethod
+    def _parse_profile_dir(cls, value: object) -> object:
+        if isinstance(value, str):
+            stripped = value.strip()
+            return Path(stripped).expanduser() if stripped else None
+        if isinstance(value, Path):
+            return value.expanduser()
         return value

@@ -11,10 +11,12 @@ from typing import NoReturn, TypedDict, Unpack
 
 from pydantic import ValidationError
 
+from .browser import open_browser_session
 from .config import ProxyConfig, Settings
 from .errors import AvitoError
 from .models import FatalError, SearchResult
 from .output import render_result, write_output
+from .parse import validate_search_url
 from .scraper import parse_search
 
 
@@ -38,7 +40,9 @@ def build_parser() -> _ArgumentParser:
         prog="avito-search-cli",
         description="Parse Avito search results with Camoufox headless.",
     )
-    parser.add_argument("url", help="Avito search URL")
+    parser.add_argument(
+        "url", nargs="?", default=None, help="Avito search URL; optional with --open-browser"
+    )
     parser.add_argument(
         "--pages", type=int, default=None, metavar="N", help="pages to fetch (default: 1)"
     )
@@ -48,6 +52,31 @@ def build_parser() -> _ArgumentParser:
         default=None,
         metavar="N",
         help="first page number; overrides p in URL (default: URL p or 1)",
+    )
+    parser.add_argument(
+        "--profile-dir",
+        type=Path,
+        default=None,
+        metavar="DIR",
+        help="persistent browser profile directory",
+    )
+    parser.add_argument(
+        "--open-browser",
+        action="store_true",
+        help="open browser and wait until the window is closed; does not parse",
+    )
+    browser_mode = parser.add_mutually_exclusive_group()
+    browser_mode.add_argument(
+        "--headless",
+        dest="headless",
+        action="store_true",
+        help="run browser without a window (default)",
+    )
+    browser_mode.add_argument(
+        "--headful",
+        dest="headless",
+        action="store_false",
+        help="show the browser window",
     )
     parser.add_argument(
         "--proxy",
@@ -70,7 +99,7 @@ def build_parser() -> _ArgumentParser:
         const="json",
         help="JSON document with listings and errors",
     )
-    parser.set_defaults(output_mode="plain")
+    parser.set_defaults(output_mode="plain", headless=None)
     parser.add_argument(
         "--output", type=Path, default=None, metavar="FILE", help="write output to FILE"
     )
@@ -150,6 +179,8 @@ def _validation_message(exc: ValidationError) -> str:
 
 class _SettingsOverrides(TypedDict, total=False):
     proxy: ProxyConfig
+    profile_dir: Path
+    headless: bool
     pages: int
     pages_from: int
     timeout_s: float
@@ -171,6 +202,10 @@ def _build_settings(args: argparse.Namespace) -> Settings:
     overrides: _SettingsOverrides = {}
     if args.proxy is not None:
         overrides["proxy"] = ProxyConfig.parse(args.proxy)
+    if args.profile_dir is not None:
+        overrides["profile_dir"] = args.profile_dir
+    if args.headless is not None:
+        overrides["headless"] = args.headless
     if args.pages is not None:
         overrides["pages"] = args.pages
     if args.pages_from is not None:
@@ -244,6 +279,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     parser._raw_args = tuple(argv) if argv is not None else tuple(sys.argv[1:])
     args = parser.parse_args(argv)
+    if args.url is None and not args.open_browser:
+        parser.error("the following arguments are required: url")
     try:
         settings = _build_settings(args)
     except ValidationError as exc:
@@ -251,6 +288,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ValueError as exc:
         return _report_config_error(f"invalid configuration: {exc}", args)
     try:
+        if args.open_browser:
+            browser_url = validate_search_url(args.url) if args.url is not None else None
+            asyncio.run(open_browser_session(browser_url, settings))
+            return 0
         result = asyncio.run(parse_search(args.url, settings))
     except AvitoError as exc:
         result = SearchResult(
