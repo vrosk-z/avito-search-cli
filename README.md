@@ -118,6 +118,7 @@ Error objects have one of three shapes:
 - `бесплатно`: `price_min = 0`, `price_max = 0`
 - `price_unit` is one of `year`, `month`, `week`, `day`, `hour`, `kg`, `km`, `item`, or `null`
 - fractional rubles are rounded half up
+- `price_raw` keeps the visible price text from the listing card (for example `77 000 ₽` with non-breaking spaces), falling back to the meta price content when the visible text is empty
 
 ### Exit codes
 

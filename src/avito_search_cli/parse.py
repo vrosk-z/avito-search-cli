@@ -17,11 +17,12 @@ els => els.map(el => {
     const link = el.querySelector('a[data-marker="item-title"]');
     const meta = el.querySelector('meta[itemprop="price"]');
     const price = el.querySelector('[data-marker="item-price"]');
+    const priceText = price ? price.textContent.trim() : '';
     return {
         item_id: el.getAttribute('data-item-id') || '',
         title: link ? link.textContent.trim() : '',
         href: link ? link.getAttribute('href') : '',
-        price: meta ? meta.getAttribute('content') : (price ? price.textContent : ''),
+        price: priceText || (meta ? meta.getAttribute('content') : ''),
     };
 })
 """

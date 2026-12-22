@@ -54,7 +54,7 @@ async def test_camoufox_headless_extracts_local_page() -> None:
         assert listings[0].price_min == 55000
         assert listings[0].price_max == 55000
         assert listings[0].price_unit is None
-        assert listings[0].price_raw == "55000"
+        assert listings[0].price_raw == "55\u00a0000\u00a0₽"
         assert listings[1].price_min is None
         assert listings[1].price_max is None
         assert listings[1].price_raw == "Цена не указана"
