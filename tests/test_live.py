@@ -16,6 +16,8 @@ from avito_search_cli.scraper import parse_search
 pytestmark = pytest.mark.live
 
 LIVE_URL = "https://www.avito.ru/moskva?q=iphone"
+_PAGE_STATUSES = frozenset({"ok", "empty", "repeated", "error"})
+_STOP_REASONS = frozenset({"completed", "empty", "repeated", "page_error", "fatal"})
 _ENVIRONMENT_ERROR_PREFIXES = (
     "Avito blocked the request",
     "failed to load",
@@ -32,6 +34,17 @@ def _is_environment_error(error: PageError) -> bool:
 
 def _validate_result(result: SearchResult) -> list[str]:
     problems: list[str] = []
+    for page in result.pages:
+        parsed_page_url = urlsplit(page.url)
+        page_host = (parsed_page_url.hostname or "").lower()
+        if parsed_page_url.scheme != "https" or (
+            page_host != "avito.ru" and not page_host.endswith(".avito.ru")
+        ):
+            problems.append(f"page {page.page}: invalid url {page.url!r}")
+        if page.status not in _PAGE_STATUSES:
+            problems.append(f"page {page.page}: unknown status {page.status!r}")
+    if result.stop_reason not in _STOP_REASONS:
+        problems.append(f"unknown stop_reason {result.stop_reason!r}")
     for listing in result.listings:
         prefix = f"item {listing.item_id!r}: "
         if not listing.item_id.isdigit():
@@ -88,5 +101,6 @@ async def test_live_iphone_search_is_valid() -> None:
     assert result.listings, "live search returned no listings and no environment error"
     problems = _validate_result(result)
     payload = json.loads(render_result(result, "json"))
-    assert set(payload) == {"listings", "errors"}
+    assert set(payload) == {"requested_pages", "stop_reason", "pages", "errors"}
+    assert payload["requested_pages"] == settings.pages
     assert not problems, "live validation failed:\n" + "\n".join(problems[:20])

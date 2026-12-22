@@ -20,7 +20,15 @@ from .errors import (
     NavigationError,
     PageParseError,
 )
-from .models import Listing, PageError, PriceError, ScrapeError, SearchResult
+from .models import (
+    Listing,
+    PageError,
+    PageResult,
+    PriceError,
+    ScrapeError,
+    SearchResult,
+    StopReason,
+)
 from .parse import (
     EXTRACT_ITEMS_JS,
     ITEM_SELECTOR,
@@ -243,27 +251,48 @@ async def _extract_page_with_retries(
 
 async def scrape_pages(page: PageLike, url: str, settings: Settings) -> SearchResult:
     seen: dict[str, Listing] = {}
+    pages: list[PageResult] = []
     errors: list[ScrapeError] = []
+    stop_reason: StopReason = "completed"
     for index in range(1, settings.pages + 1):
         target = page_url(url, index)
         try:
             listings, price_errors = await _extract_page_with_retries(page, target, settings)
         except AvitoError as exc:
             errors.append(PageError(page=index, url=target, message=str(exc)))
+            pages.append(PageResult(page=index, url=target, status="error", listings=()))
+            stop_reason = "page_error"
             break
         errors.extend(price_errors)
         if not listings:
+            pages.append(PageResult(page=index, url=target, status="empty", listings=()))
+            stop_reason = "empty"
             break
-        added = 0
+        new_listings: list[Listing] = []
         for listing in listings:
             if listing.item_id not in seen:
                 seen[listing.item_id] = listing
-                added += 1
-        if index > 1 and added == 0:
+                new_listings.append(listing)
+        if index > 1 and not new_listings:
+            pages.append(PageResult(page=index, url=target, status="repeated", listings=()))
+            stop_reason = "repeated"
             break
+        pages.append(
+            PageResult(
+                page=index,
+                url=target,
+                status="ok",
+                listings=tuple(new_listings),
+            )
+        )
         if index < settings.pages and settings.delay_s > 0:
             await asyncio.sleep(settings.delay_s)
-    return SearchResult(tuple(seen.values()), tuple(errors))
+    return SearchResult(
+        pages=tuple(pages),
+        errors=tuple(errors),
+        requested_pages=settings.pages,
+        stop_reason=stop_reason,
+    )
 
 
 async def parse_search(url: str, settings: Settings) -> SearchResult:

@@ -8,9 +8,10 @@ Stateless CLI parser for Avito search result pages. Loads pages with Camoufox in
 - Normalizes Russian price texts: thousands separators, `₽`/`руб.`/`р.`, `от`, `до`, ranges, `млн`/`млрд`/`тыс`/`к`, `договорная`/`обмен`/`цена не указана`, `бесплатно`, and per-unit suffixes such as `/мес`, `в сутки`, `в час`, `/кг`, `за шт.`, `за погонный метр`, `за м²`, `/куб.м`
 - Preserves the original price text in `price_raw`; an unrecognized price keeps the listing and adds a `price` error instead of aborting the run
 - Deduplicates listings by numeric Avito item id and stops on empty pages or pages with no new items
+- Returns per-page listings together with `requested_pages` and `stop_reason`; fewer pages than requested stop cleanly with exit code `0`
 - Stops pagination on the first page error and keeps listings from earlier pages in the output
 - Retries transient page failures with exponential backoff and jitter
-- `--plain` line-oriented output (default) and `--json` document with `listings` and `errors` arrays
+- `--plain` line-oriented output (default) and `--json` document with `requested_pages`, `stop_reason`, `pages`, and `errors`
 - Optional `http`, `https`, or `socks5` proxy (credentials are redacted from error messages)
 - Waits for Avito's HTTP 439 browser check to resolve; reports block and captcha pages as errors
 
@@ -86,19 +87,62 @@ The delay before the next attempt is `min(max_backoff, backoff * factor^(attempt
 
 ## Output
 
-`--json` always prints one JSON document, including errors:
+`--json` always prints one JSON document. A valid response looks like this:
 
 ```json
 {
-  "listings": [
+  "requested_pages": 1,
+  "stop_reason": "completed",
+  "pages": [
     {
-      "item_id": "7789350181",
-      "title": "iPhone 17, 256 ГБ, SIM + eSIM",
-      "price_min": null,
-      "price_max": null,
-      "price_unit": null,
-      "price_raw": "цена по акции",
-      "url": "https://www.avito.ru/moskva/telefony/iphone_17_256_gb_sim_esim_7789350181?context=..."
+      "page": 1,
+      "url": "https://www.avito.ru/moskva?q=iphone",
+      "status": "ok",
+      "listings": [
+        {
+          "item_id": "7906500590",
+          "title": "iPhone 17, 256 ГБ, SIM + eSIM",
+          "price_min": 77000,
+          "price_max": 77000,
+          "price_unit": null,
+          "price_raw": "77 000 ₽",
+          "url": "https://www.avito.ru/moskva/telefony/iphone_17_256_gb_sim_esim_7906500590?context=..."
+        }
+      ]
+    }
+  ],
+  "errors": []
+}
+```
+
+A response with errors has the same envelope:
+
+```json
+{
+  "requested_pages": 3,
+  "stop_reason": "page_error",
+  "pages": [
+    {
+      "page": 1,
+      "url": "https://www.avito.ru/moskva?q=iphone",
+      "status": "ok",
+      "listings": [
+        {
+          "item_id": "7789350181",
+          "title": "iPhone 17, 256 ГБ, SIM + eSIM",
+          "price_min": null,
+          "price_max": null,
+          "price_unit": null,
+          "price_raw": "цена по акции",
+          "url": "https://www.avito.ru/moskva/telefony/iphone_17_256_gb_sim_esim_7789350181?context=..."
+        }
+      ]
+    },
+    {
+      "page": 2,
+      "url": "https://www.avito.ru/moskva?q=iphone&p=2",
+      "status": "error",
+      "listings": []
     }
   ],
   "errors": [
@@ -118,13 +162,22 @@ The delay before the next attempt is `min(max_backoff, backoff * factor^(attempt
 }
 ```
 
+Top-level fields:
+
+- `requested_pages`: value passed to `--pages`
+- `stop_reason`: `completed`, `empty`, `repeated`, `page_error`, or `fatal`
+- `pages`: fetched pages in order, each with `page`, `url`, `status` (`ok`, `empty`, `repeated`, or `error`), and `listings`
+- `errors`: price, page, and fatal errors
+
+Each listing appears only on the first page where it was found; duplicates on later pages are dropped. A terminal empty, repeated, or failed page is still included in `pages` with empty `listings`. If 100 pages are requested but only 60 exist, page 61 is reported as `empty`, `stop_reason` is `empty`, `pages` contains 61 entries (60 `ok` and one `empty`), `errors` is empty, and the exit code is `0`.
+
 Error objects have one of three shapes:
 
-- `{"type": "price", "item_id": ..., "url": ..., "message": ...}` for an unrecognized price; the listing stays in `listings` with `price_min` and `price_max` set to `null`
-- `{"type": "page", "page": N, "url": ..., "message": ...}` for a failed page; pagination stops and earlier listings remain in `listings`
+- `{"type": "price", "item_id": ..., "url": ..., "message": ...}` for an unrecognized price; the listing stays in its page's `listings` with `price_min` and `price_max` set to `null`
+- `{"type": "page", "page": N, "url": ..., "message": ...}` for a failed page; pagination stops and earlier pages remain in `pages`
 - `{"type": "fatal", "message": ...}` for errors before any page could be processed, such as an invalid URL or browser launch failure
 
-`--plain` writes one tab-separated line per listing (`item_id`, price, `title`, `url`), followed by `error:` lines. Price rendering uses `55000`, `от 5000`, `0-5000`, `5000/month`, or `price_raw` when the price was not parsed. Errors are written into the same output stream or `--output` file.
+`--plain` prints `page N <url>` for each page, then one tab-separated line per listing (`item_id`, price, `title`, `url`), followed by `error:` lines. Price rendering uses `55000`, `от 5000`, `0-5000`, `5000/month`, or `price_raw` when the price was not parsed. Errors and page headers are written into the same output stream or `--output` file.
 
 ### Price fields
 
@@ -179,6 +232,7 @@ The live test fails with a list of invalid listings or parser errors. If Avito b
 - Unrecognized price texts are preserved in `price_raw` with `price_min`/`price_max` set to `null` and reported as `price` errors; the run continues.
 - Anti-bot blocking depends on IP reputation and request rate; use a proxy for repeated runs.
 - Pagination stops on the first failed page; listings from earlier pages are still written.
+- If fewer pages exist than requested, parsing stops on the empty or repeated page with exit code `0`; `stop_reason` and `pages` show where and why.
 - Retries cover transient page failures only; blocked pages and captcha challenges are reported without retrying.
 - Search result pages only: does not open individual listings or persist state between runs.
 - Integration and live tests are not part of CI; run them locally after `uv run camoucat fetch`.

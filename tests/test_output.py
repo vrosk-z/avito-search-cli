@@ -11,6 +11,7 @@ from avito_search_cli.models import (
     FatalError,
     Listing,
     PageError,
+    PageResult,
     PriceError,
     SearchResult,
 )
@@ -27,29 +28,59 @@ LISTING = Listing(
 )
 
 
-def test_json_envelope_contains_listings_and_errors() -> None:
+def test_json_envelope_contains_pages_and_errors() -> None:
     result = SearchResult(
-        (LISTING,),
-        (
+        pages=(
+            PageResult(
+                page=1,
+                url="https://www.avito.ru/moskva?q=iphone",
+                status="ok",
+                listings=(LISTING,),
+            ),
+            PageResult(
+                page=2,
+                url="https://www.avito.ru/moskva?q=iphone&p=2",
+                status="error",
+                listings=(),
+            ),
+        ),
+        errors=(
             PriceError(item_id="2", url="https://www.avito.ru/moskva/item_2", message="bad"),
             PageError(page=2, url="https://www.avito.ru/moskva?p=2", message="HTTP 500"),
             FatalError("boom"),
         ),
+        requested_pages=3,
+        stop_reason="page_error",
     )
 
     payload = json.loads(render_result(result, "json"))
 
     assert payload == {
-        "listings": [
+        "requested_pages": 3,
+        "stop_reason": "page_error",
+        "pages": [
             {
-                "item_id": "1",
-                "title": "=2+2",
-                "price_min": 1200,
-                "price_max": 1200,
-                "price_unit": "month",
-                "price_raw": "1 200 ₽/мес",
-                "url": "https://www.avito.ru/moskva/item_1",
-            }
+                "page": 1,
+                "url": "https://www.avito.ru/moskva?q=iphone",
+                "status": "ok",
+                "listings": [
+                    {
+                        "item_id": "1",
+                        "title": "=2+2",
+                        "price_min": 1200,
+                        "price_max": 1200,
+                        "price_unit": "month",
+                        "price_raw": "1 200 ₽/мес",
+                        "url": "https://www.avito.ru/moskva/item_1",
+                    }
+                ],
+            },
+            {
+                "page": 2,
+                "url": "https://www.avito.ru/moskva?q=iphone&p=2",
+                "status": "error",
+                "listings": [],
+            },
         ],
         "errors": [
             {
@@ -69,7 +100,35 @@ def test_json_envelope_contains_listings_and_errors() -> None:
     }
 
 
-def test_plain_renders_listings_and_errors_line_by_line() -> None:
+def test_json_valid_result_with_empty_stop_page() -> None:
+    result = SearchResult(
+        pages=(
+            PageResult(
+                page=1,
+                url="https://www.avito.ru/moskva?q=iphone",
+                status="ok",
+                listings=(LISTING,),
+            ),
+            PageResult(
+                page=2,
+                url="https://www.avito.ru/moskva?q=iphone&p=2",
+                status="empty",
+                listings=(),
+            ),
+        ),
+        requested_pages=100,
+        stop_reason="empty",
+    )
+
+    payload = json.loads(render_result(result, "json"))
+
+    assert payload["requested_pages"] == 100
+    assert payload["stop_reason"] == "empty"
+    assert payload["errors"] == []
+    assert [page["status"] for page in payload["pages"]] == ["ok", "empty"]
+
+
+def test_plain_renders_pages_listings_and_errors_line_by_line() -> None:
     listings = (
         Listing(
             item_id="1",
@@ -89,41 +148,51 @@ def test_plain_renders_listings_and_errors_line_by_line() -> None:
             price_raw="от 1 200 ₽/мес",
             url="https://www.avito.ru/moskva/item_2",
         ),
-        Listing(
-            item_id="3",
-            title="Broken",
-            price_min=None,
-            price_max=None,
-            price_unit=None,
-            price_raw="непонятно",
-            url="https://www.avito.ru/moskva/item_3",
-        ),
     )
-    errors = (
-        PriceError(item_id="4", url="https://www.avito.ru/moskva/item_4", message="bad price"),
-        PageError(page=2, url="https://www.avito.ru/moskva?p=2", message="HTTP 500"),
-        FatalError("boom"),
+    result = SearchResult(
+        pages=(
+            PageResult(
+                page=1,
+                url="https://www.avito.ru/moskva?q=iphone",
+                status="ok",
+                listings=listings,
+            ),
+            PageResult(
+                page=2,
+                url="https://www.avito.ru/moskva?q=iphone&p=2",
+                status="empty",
+                listings=(),
+            ),
+        ),
+        errors=(
+            PriceError(item_id="4", url="https://www.avito.ru/moskva/item_4", message="bad price"),
+            PageError(page=3, url="https://www.avito.ru/moskva?p=3", message="HTTP 500"),
+            FatalError("boom"),
+        ),
+        requested_pages=3,
+        stop_reason="page_error",
     )
 
-    text = render_result(SearchResult(listings, errors), "plain")
+    text = render_result(result, "plain")
 
     assert text == (
+        "page 1 https://www.avito.ru/moskva?q=iphone\n"
         "1\t0-5000\tRange\thttps://www.avito.ru/moskva/item_1\n"
         "2\tот 1200/month\tRent\thttps://www.avito.ru/moskva/item_2\n"
-        "3\tнепонятно\tBroken\thttps://www.avito.ru/moskva/item_3\n"
+        "page 2 https://www.avito.ru/moskva?q=iphone&p=2\n"
         "error: item 4 https://www.avito.ru/moskva/item_4: bad price\n"
-        "error: page 2 https://www.avito.ru/moskva?p=2: HTTP 500\n"
+        "error: page 3 https://www.avito.ru/moskva?p=3: HTTP 500\n"
         "error: boom\n"
     )
 
 
 def test_plain_empty_result_is_empty_string() -> None:
-    assert render_result(SearchResult(()), "plain") == ""
+    assert render_result(SearchResult(), "plain") == ""
 
 
 def test_render_rejects_unknown_mode() -> None:
     with pytest.raises(ValueError, match="unsupported output mode"):
-        render_result(SearchResult(()), "xml")
+        render_result(SearchResult(), "xml")
 
 
 def test_write_output_replaces_atomically_and_preserves_mode(tmp_path: Path) -> None:

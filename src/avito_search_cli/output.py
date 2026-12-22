@@ -9,7 +9,15 @@ import stat
 import tempfile
 from pathlib import Path
 
-from .models import FatalError, Listing, PageError, PriceError, ScrapeError, SearchResult
+from .models import (
+    FatalError,
+    Listing,
+    PageError,
+    PageResult,
+    PriceError,
+    ScrapeError,
+    SearchResult,
+)
 
 _WHITESPACE_RE = re.compile(r"\s+")
 
@@ -38,6 +46,15 @@ def _listing_dict(listing: Listing) -> dict[str, object]:
     }
 
 
+def _page_dict(page: PageResult) -> dict[str, object]:
+    return {
+        "page": page.page,
+        "url": page.url,
+        "status": page.status,
+        "listings": [_listing_dict(listing) for listing in page.listings],
+    }
+
+
 def _error_dict(error: ScrapeError) -> dict[str, object]:
     if isinstance(error, PriceError):
         return {
@@ -60,7 +77,9 @@ def _error_dict(error: ScrapeError) -> dict[str, object]:
 
 def _render_json(result: SearchResult) -> str:
     payload = {
-        "listings": [_listing_dict(listing) for listing in result.listings],
+        "requested_pages": result.requested_pages,
+        "stop_reason": result.stop_reason,
+        "pages": [_page_dict(page) for page in result.pages],
         "errors": [_error_dict(error) for error in result.errors],
     }
     return json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
@@ -102,7 +121,10 @@ def _plain_error_line(error: ScrapeError) -> str:
 
 
 def _render_plain(result: SearchResult) -> str:
-    lines = [_plain_listing_line(listing) for listing in result.listings]
+    lines: list[str] = []
+    for page in result.pages:
+        lines.append(f"page {page.page} {_one_line(page.url)}")
+        lines.extend(_plain_listing_line(listing) for listing in page.listings)
     lines.extend(_plain_error_line(error) for error in result.errors)
     if not lines:
         return ""

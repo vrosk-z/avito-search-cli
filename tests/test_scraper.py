@@ -12,7 +12,7 @@ from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from avito_search_cli import scraper
 from avito_search_cli.config import ProxyConfig, Settings
 from avito_search_cli.errors import BrowserError
-from avito_search_cli.models import PageError, PriceError, SearchResult
+from avito_search_cli.models import PageError, PageResult, PriceError, SearchResult
 from avito_search_cli.scraper import _retry_delay, parse_search, scrape_pages
 
 SEARCH_URL = "https://www.avito.ru/moskva?q=iphone"
@@ -155,6 +155,10 @@ async def test_single_page() -> None:
 
     assert [item.item_id for item in result.listings] == ["1", "2"]
     assert result.errors == ()
+    assert result.requested_pages == 1
+    assert result.stop_reason == "completed"
+    assert [(p.page, p.status) for p in result.pages] == [(1, "ok")]
+    assert [item.item_id for item in result.pages[0].listings] == ["1", "2"]
     assert page.visited == [SEARCH_URL]
     assert page.wait_calls == 0
 
@@ -170,6 +174,10 @@ async def test_pagination_and_deduplication() -> None:
     result = await scrape(page, make_settings(pages=2))
 
     assert [item.item_id for item in result.listings] == ["1", "2", "3"]
+    assert [p.status for p in result.pages] == ["ok", "ok"]
+    assert [item.item_id for item in result.pages[0].listings] == ["1", "2"]
+    assert [item.item_id for item in result.pages[1].listings] == ["3"]
+    assert result.stop_reason == "completed"
     assert page.visited == [SEARCH_URL, PAGE2_URL]
 
 
@@ -185,6 +193,8 @@ async def test_stops_when_next_page_repeats_previous() -> None:
     result = await scrape(page, make_settings(pages=3))
 
     assert [item.item_id for item in result.listings] == ["1"]
+    assert [p.status for p in result.pages] == ["ok", "repeated"]
+    assert result.stop_reason == "repeated"
     assert page.visited == [SEARCH_URL, PAGE2_URL]
 
 
@@ -200,6 +210,9 @@ async def test_stops_on_empty_page() -> None:
     result = await scrape(page, make_settings(pages=3))
 
     assert [item.item_id for item in result.listings] == ["1"]
+    assert [p.status for p in result.pages] == ["ok", "empty"]
+    assert result.stop_reason == "empty"
+    assert result.requested_pages == 3
     assert page.visited == [SEARCH_URL, PAGE2_URL]
 
 
@@ -216,7 +229,11 @@ async def test_empty_search_returns_empty() -> None:
 
     result = await scrape(page)
 
-    assert result == SearchResult(())
+    assert result.listings == ()
+    assert result.errors == ()
+    assert result.pages == (PageResult(page=1, url=SEARCH_URL, status="empty", listings=()),)
+    assert result.stop_reason == "empty"
+    assert result.requested_pages == 1
     assert page.wait_calls == 0
 
 
@@ -319,6 +336,7 @@ async def test_price_error_does_not_stop_next_page() -> None:
     result = await scrape(page, make_settings(pages=2))
 
     assert [item.item_id for item in result.listings] == ["1", "2"]
+    assert [p.status for p in result.pages] == ["ok", "ok"]
     assert len(result.errors) == 1
     assert isinstance(result.errors[0], PriceError)
     assert page.visited == [SEARCH_URL, PAGE2_URL]
@@ -336,6 +354,9 @@ async def test_page_error_stops_pagination_and_keeps_partial_results() -> None:
     result = await scrape(page, make_settings(pages=3))
 
     assert [item.item_id for item in result.listings] == ["1"]
+    assert [(p.page, p.status) for p in result.pages] == [(1, "ok"), (2, "error")]
+    assert result.stop_reason == "page_error"
+    assert result.requested_pages == 3
     assert len(result.errors) == 1
     error = result.errors[0]
     assert isinstance(error, PageError)
@@ -474,7 +495,10 @@ async def test_challenge_resolving_to_empty_search_returns_empty() -> None:
 
     result = await scrape(page, make_settings(challenge_timeout=0.05))
 
-    assert result == SearchResult(())
+    assert result.listings == ()
+    assert result.errors == ()
+    assert result.pages == (PageResult(page=1, url=SEARCH_URL, status="empty", listings=()),)
+    assert result.stop_reason == "empty"
 
 
 async def test_challenge_timeout_collects_page_error() -> None:

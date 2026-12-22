@@ -8,7 +8,14 @@ import pytest
 from avito_search_cli import cli
 from avito_search_cli.config import Settings
 from avito_search_cli.errors import InvalidUrlError
-from avito_search_cli.models import Listing, PageError, PriceError, SearchResult
+from avito_search_cli.models import (
+    Listing,
+    PageError,
+    PageResult,
+    PriceError,
+    SearchResult,
+    StopReason,
+)
 
 SEARCH_URL = "https://www.avito.ru/moskva?q=iphone"
 LISTINGS = (
@@ -33,11 +40,38 @@ LISTINGS = (
 )
 
 
+def _listing_payload(listing: Listing) -> dict[str, object]:
+    return {
+        "item_id": listing.item_id,
+        "title": listing.title,
+        "price_min": listing.price_min,
+        "price_max": listing.price_max,
+        "price_unit": listing.price_unit,
+        "price_raw": listing.price_raw,
+        "url": listing.url,
+    }
+
+
 def make_result(
     listings: tuple[Listing, ...] = LISTINGS,
     errors: tuple[PriceError | PageError, ...] = (),
+    *,
+    pages: tuple[PageResult, ...] | None = None,
+    requested_pages: int = 1,
+    stop_reason: StopReason = "completed",
 ) -> SearchResult:
-    return SearchResult(listings, errors)
+    if pages is None:
+        pages = (
+            (PageResult(page=1, url=SEARCH_URL, status="ok", listings=tuple(listings)),)
+            if listings
+            else ()
+        )
+    return SearchResult(
+        pages=pages,
+        errors=errors,
+        requested_pages=requested_pages,
+        stop_reason=stop_reason,
+    )
 
 
 def test_cli_plain_output(
@@ -54,6 +88,7 @@ def test_cli_plain_output(
     assert code == 0
     captured = capsys.readouterr()
     assert captured.out == (
+        f"page 1 {SEARCH_URL}\n"
         "1\t55000\tiPhone 17\thttps://www.avito.ru/moskva/item_1\n"
         "2\tЦена не указана\tiPhone 14\thttps://www.avito.ru/moskva/item_2\n"
     )
@@ -87,25 +122,15 @@ def test_cli_json_output(
     assert code == 0
     captured = capsys.readouterr()
     assert json.loads(captured.out) == {
-        "listings": [
+        "requested_pages": 1,
+        "stop_reason": "completed",
+        "pages": [
             {
-                "item_id": "1",
-                "title": "iPhone 17",
-                "price_min": 55000,
-                "price_max": 55000,
-                "price_unit": None,
-                "price_raw": "55 000 ₽",
-                "url": "https://www.avito.ru/moskva/item_1",
-            },
-            {
-                "item_id": "2",
-                "title": "iPhone 14",
-                "price_min": None,
-                "price_max": None,
-                "price_unit": None,
-                "price_raw": "Цена не указана",
-                "url": "https://www.avito.ru/moskva/item_2",
-            },
+                "page": 1,
+                "url": SEARCH_URL,
+                "status": "ok",
+                "listings": [_listing_payload(listing) for listing in LISTINGS],
+            }
         ],
         "errors": [],
     }
@@ -134,7 +159,7 @@ def test_cli_json_partial_result_with_errors_exits_one(
     assert code == 1
     captured = capsys.readouterr()
     payload = json.loads(captured.out)
-    assert [listing["item_id"] for listing in payload["listings"]] == ["1"]
+    assert [listing["item_id"] for listing in payload["pages"][0]["listings"]] == ["1"]
     assert payload["errors"] == [
         {
             "type": "price",
@@ -156,18 +181,39 @@ def test_cli_plain_partial_result_with_errors_exits_one(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     error = PageError(page=2, url="https://www.avito.ru/moskva?p=2", message="HTTP 500")
+    pages = (
+        PageResult(
+            page=1,
+            url=SEARCH_URL,
+            status="ok",
+            listings=(LISTINGS[0],),
+        ),
+        PageResult(
+            page=2,
+            url="https://www.avito.ru/moskva?q=iphone&p=2",
+            status="error",
+            listings=(),
+        ),
+    )
 
     async def fake_parse_search(url: str, settings: object) -> SearchResult:
-        return make_result((LISTINGS[0],), (error,))
+        return make_result(
+            pages=pages,
+            errors=(error,),
+            requested_pages=2,
+            stop_reason="page_error",
+        )
 
     monkeypatch.setattr(cli, "parse_search", fake_parse_search)
 
-    code = cli.main([SEARCH_URL])
+    code = cli.main([SEARCH_URL, "--pages", "2"])
 
     assert code == 1
     captured = capsys.readouterr()
     assert captured.out == (
+        f"page 1 {SEARCH_URL}\n"
         "1\t55000\tiPhone 17\thttps://www.avito.ru/moskva/item_1\n"
+        "page 2 https://www.avito.ru/moskva?q=iphone&p=2\n"
         "error: page 2 https://www.avito.ru/moskva?p=2: HTTP 500\n"
     )
     assert captured.err == ""
@@ -179,9 +225,18 @@ def test_cli_json_output_file_contains_partial_and_errors(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     error = PageError(page=2, url="https://www.avito.ru/moskva?p=2", message="HTTP 500")
+    pages = (
+        PageResult(page=1, url=SEARCH_URL, status="ok", listings=(LISTINGS[0],)),
+        PageResult(page=2, url=SEARCH_URL, status="error", listings=()),
+    )
 
     async def fake_parse_search(url: str, settings: object) -> SearchResult:
-        return make_result((LISTINGS[0],), (error,))
+        return make_result(
+            pages=pages,
+            errors=(error,),
+            requested_pages=2,
+            stop_reason="page_error",
+        )
 
     monkeypatch.setattr(cli, "parse_search", fake_parse_search)
     output = tmp_path / "out" / "listings.json"
@@ -190,7 +245,9 @@ def test_cli_json_output_file_contains_partial_and_errors(
 
     assert code == 1
     payload = json.loads(output.read_text(encoding="utf-8"))
-    assert [listing["item_id"] for listing in payload["listings"]] == ["1"]
+    assert [listing["item_id"] for listing in payload["pages"][0]["listings"]] == ["1"]
+    assert payload["requested_pages"] == 2
+    assert payload["stop_reason"] == "page_error"
     assert payload["errors"] == [
         {
             "type": "page",
@@ -231,7 +288,9 @@ def test_cli_fatal_error_json(
     assert code == 1
     captured = capsys.readouterr()
     assert json.loads(captured.out) == {
-        "listings": [],
+        "requested_pages": 1,
+        "stop_reason": "fatal",
+        "pages": [],
         "errors": [{"type": "fatal", "message": "bad url"}],
     }
     assert captured.err == ""
@@ -255,7 +314,9 @@ def test_cli_json_config_error_is_json(capsys: pytest.CaptureFixture[str]) -> No
     captured = capsys.readouterr()
     assert captured.err == ""
     payload = json.loads(captured.out)
-    assert payload["listings"] == []
+    assert payload["requested_pages"] == 1
+    assert payload["stop_reason"] == "fatal"
+    assert payload["pages"] == []
     assert payload["errors"][0]["type"] == "fatal"
     assert "proxy" in payload["errors"][0]["message"].lower()
     assert "secret" not in captured.out
@@ -277,7 +338,9 @@ def test_cli_json_argparse_error_is_json(capsys: pytest.CaptureFixture[str]) -> 
     captured = capsys.readouterr()
     assert captured.err == ""
     payload = json.loads(captured.out)
-    assert payload["listings"] == []
+    assert payload["requested_pages"] == 0
+    assert payload["stop_reason"] == "fatal"
+    assert payload["pages"] == []
     assert payload["errors"][0]["type"] == "fatal"
     assert "invalid arguments" in payload["errors"][0]["message"]
 
@@ -347,6 +410,8 @@ def test_cli_output_write_error_json_goes_to_stderr(
     assert code == 1
     captured = capsys.readouterr()
     payload = json.loads(captured.err)
+    assert payload["stop_reason"] == "fatal"
+    assert payload["pages"] == []
     assert payload["errors"][0]["type"] == "fatal"
     assert "failed to write output" in payload["errors"][0]["message"]
 
@@ -356,7 +421,7 @@ def test_cli_passes_flags_to_settings(monkeypatch: pytest.MonkeyPatch) -> None:
 
     async def fake_parse_search(url: str, settings: object) -> SearchResult:
         seen["settings"] = settings
-        return SearchResult(())
+        return SearchResult()
 
     monkeypatch.setattr(cli, "parse_search", fake_parse_search)
 

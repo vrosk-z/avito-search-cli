@@ -23,7 +23,11 @@ class _ArgumentParser(argparse.ArgumentParser):
 
     def error(self, message: str) -> NoReturn:
         if "--json" in self._raw_args:
-            result = SearchResult((), (FatalError(f"invalid arguments: {message}"),))
+            result = SearchResult(
+                errors=(FatalError(f"invalid arguments: {message}"),),
+                requested_pages=0,
+                stop_reason="fatal",
+            )
             sys.stdout.write(render_result(result, "json"))
             raise SystemExit(2)
         super().error(message)
@@ -195,15 +199,29 @@ def _write(text: str, output: Path | None) -> None:
         sys.stdout.write(text)
 
 
+def _requested_pages(args: argparse.Namespace) -> int:
+    pages = args.pages
+    return pages if isinstance(pages, int) and pages > 0 else 1
+
+
 def _report_config_error(message: str, args: argparse.Namespace) -> int:
     if args.output_mode == "json":
-        result = SearchResult((), (FatalError(message),))
+        requested_pages = _requested_pages(args)
+        result = SearchResult(
+            errors=(FatalError(message),),
+            requested_pages=requested_pages,
+            stop_reason="fatal",
+        )
         try:
             _write(render_result(result, "json"), args.output)
         except OSError as exc:
             sys.stderr.write(
                 render_result(
-                    SearchResult((), (FatalError(f"failed to write output: {exc}"),)),
+                    SearchResult(
+                        errors=(FatalError(f"failed to write output: {exc}"),),
+                        requested_pages=requested_pages,
+                        stop_reason="fatal",
+                    ),
                     "json",
                 )
             )
@@ -225,14 +243,27 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         result = asyncio.run(parse_search(args.url, settings))
     except AvitoError as exc:
-        result = SearchResult((), (FatalError(_redact(str(exc), settings)),))
+        result = SearchResult(
+            errors=(FatalError(_redact(str(exc), settings)),),
+            requested_pages=settings.pages,
+            stop_reason="fatal",
+        )
     text = render_result(result, args.output_mode)
     try:
         _write(text, args.output)
     except OSError as exc:
         message = f"failed to write output: {exc}"
         if args.output_mode == "json":
-            sys.stderr.write(render_result(SearchResult((), (FatalError(message),)), "json"))
+            sys.stderr.write(
+                render_result(
+                    SearchResult(
+                        errors=(FatalError(message),),
+                        requested_pages=result.requested_pages,
+                        stop_reason="fatal",
+                    ),
+                    "json",
+                )
+            )
         else:
             print(f"error: {message}", file=sys.stderr)
         return 1

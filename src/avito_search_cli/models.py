@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Literal
+
+type PageStatus = Literal["ok", "empty", "repeated", "error"]
+type StopReason = Literal["completed", "empty", "repeated", "page_error", "fatal"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -21,6 +25,14 @@ class Listing:
     price_unit: str | None
     price_raw: str
     url: str
+
+
+@dataclass(frozen=True, slots=True)
+class PageResult:
+    page: int
+    url: str
+    status: PageStatus
+    listings: tuple[Listing, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,5 +59,11 @@ type ScrapeError = PriceError | PageError | FatalError
 
 @dataclass(frozen=True, slots=True)
 class SearchResult:
-    listings: tuple[Listing, ...]
+    pages: tuple[PageResult, ...] = ()
     errors: tuple[ScrapeError, ...] = ()
+    requested_pages: int = 1
+    stop_reason: StopReason = "completed"
+
+    @property
+    def listings(self) -> tuple[Listing, ...]:
+        return tuple(listing for page in self.pages for listing in page.listings)
