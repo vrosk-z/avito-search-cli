@@ -8,6 +8,7 @@ import pytest
 
 from avito_search_cli.browser import open_browser
 from avito_search_cli.config import Settings
+from avito_search_cli.models import Seller
 from avito_search_cli.scraper import scrape_pages
 
 pytestmark = pytest.mark.integration
@@ -55,9 +56,29 @@ async def test_camoufox_headless_extracts_local_page() -> None:
         assert listings[0].price_max == 55000
         assert listings[0].price_unit is None
         assert listings[0].price_raw == "55\u00a0000\u00a0₽"
+        assert listings[0].location == "Багратионовская, 6–10 мин."
+        assert listings[0].params == "Новый, 6.9″"
+        assert listings[0].description_preview == "Короткое описание объявления"
+        assert listings[0].photos == (
+            "https://c90.img.avito.st/image/test1",
+            "https://c90.img.avito.st/image/test2",
+        )
+        assert listings[0].seller == Seller(
+            name="TestSeller",
+            url="https://www.avito.ru/brands/test",
+            rating=5.0,
+            reviews=2843,
+            badges=("Реквизиты проверены",),
+        )
+        assert listings[0].date_text == "3 дня назад"
+        assert listings[0].old_price == 60000
+        assert listings[0].old_price_raw == "60\u00a0000\u00a0₽"
+        assert listings[0].discount == "−10%"
         assert listings[1].price_min is None
         assert listings[1].price_max is None
         assert listings[1].price_raw == "Цена не указана"
+        assert listings[1].seller is None
+        assert listings[1].photos == ()
     finally:
         server.shutdown()
         server.server_close()

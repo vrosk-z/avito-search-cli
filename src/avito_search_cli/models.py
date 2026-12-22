@@ -17,6 +17,15 @@ class ParsedPrice:
 
 
 @dataclass(frozen=True, slots=True)
+class Seller:
+    name: str | None
+    url: str | None
+    rating: float | None
+    reviews: int | None
+    badges: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class Listing:
     item_id: str
     title: str
@@ -25,6 +34,15 @@ class Listing:
     price_unit: str | None
     price_raw: str
     url: str
+    location: str | None = None
+    params: str | None = None
+    description_preview: str | None = None
+    photos: tuple[str, ...] = ()
+    seller: Seller | None = None
+    date_text: str | None = None
+    old_price: int | None = None
+    old_price_raw: str | None = None
+    discount: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

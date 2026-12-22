@@ -49,6 +49,25 @@ def _listing_payload(listing: Listing) -> dict[str, object]:
         "price_unit": listing.price_unit,
         "price_raw": listing.price_raw,
         "url": listing.url,
+        "location": listing.location,
+        "params": listing.params,
+        "description_preview": listing.description_preview,
+        "photos": list(listing.photos),
+        "seller": (
+            {
+                "name": listing.seller.name,
+                "url": listing.seller.url,
+                "rating": listing.seller.rating,
+                "reviews": listing.seller.reviews,
+                "badges": list(listing.seller.badges),
+            }
+            if listing.seller is not None
+            else None
+        ),
+        "date_text": listing.date_text,
+        "old_price": listing.old_price,
+        "old_price_raw": listing.old_price_raw,
+        "discount": listing.discount,
     }
 
 

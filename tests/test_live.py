@@ -77,6 +77,31 @@ def _validate_result(result: SearchResult) -> list[str]:
             and not listing.price_raw.strip()
         ):
             problems.append(prefix + "unpriced listing has empty price_raw")
+        for photo in listing.photos:
+            parsed_photo = urlsplit(photo)
+            photo_host = (parsed_photo.hostname or "").lower()
+            if parsed_photo.scheme != "https" or (
+                photo_host != "avito.ru"
+                and not photo_host.endswith(".avito.ru")
+                and photo_host != "avito.st"
+                and not photo_host.endswith(".avito.st")
+            ):
+                problems.append(prefix + f"invalid photo url {photo!r}")
+        if listing.seller is not None:
+            seller = listing.seller
+            if seller.rating is not None and not 0 <= seller.rating <= 5:
+                problems.append(prefix + f"invalid seller rating {seller.rating}")
+            if seller.reviews is not None and seller.reviews < 0:
+                problems.append(prefix + f"invalid seller reviews {seller.reviews}")
+            if seller.url is not None:
+                parsed_seller = urlsplit(seller.url)
+                seller_host = (parsed_seller.hostname or "").lower()
+                if parsed_seller.scheme != "https" or (
+                    seller_host != "avito.ru" and not seller_host.endswith(".avito.ru")
+                ):
+                    problems.append(prefix + f"invalid seller url {seller.url!r}")
+        if listing.old_price is not None and listing.old_price < 0:
+            problems.append(prefix + f"negative old_price {listing.old_price}")
     for error in result.errors:
         if isinstance(error, PriceError):
             problems.append(f"price error item {error.item_id}: {error.message}")
@@ -99,6 +124,15 @@ async def test_live_iphone_search_is_valid() -> None:
     if environment_errors:
         pytest.skip(f"Avito blocked or network failed: {environment_errors[0].message}")
     assert result.listings, "live search returned no listings and no environment error"
+    assert any(listing.location for listing in result.listings), "no locations extracted"
+    assert any(listing.params for listing in result.listings), "no params extracted"
+    assert any(listing.description_preview for listing in result.listings), (
+        "no description previews extracted"
+    )
+    assert any(listing.photos for listing in result.listings), "no photos extracted"
+    assert any(listing.seller is not None for listing in result.listings), (
+        "no seller info extracted"
+    )
     problems = _validate_result(result)
     payload = json.loads(render_result(result, "json"))
     assert set(payload) == {"requested_pages", "stop_reason", "pages", "errors"}

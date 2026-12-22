@@ -67,7 +67,7 @@ class PageLike(Protocol):
 
     def eval_on_selector_all(
         self, selector: str, expression: str
-    ) -> Awaitable[list[dict[str, str]]]: ...
+    ) -> Awaitable[list[dict[str, object]]]: ...
 
     def evaluate(self, expression: str) -> Awaitable[str]: ...
 
@@ -97,7 +97,7 @@ async def _page_state(page: PageLike, url: str, settings: Settings) -> tuple[str
     return title, body
 
 
-async def _eval_items(page: PageLike, url: str, settings: Settings) -> list[dict[str, str]]:
+async def _eval_items(page: PageLike, url: str, settings: Settings) -> list[dict[str, object]]:
     try:
         return await page.eval_on_selector_all(ITEM_SELECTOR, EXTRACT_ITEMS_JS)
     except PlaywrightError as exc:
@@ -106,7 +106,7 @@ async def _eval_items(page: PageLike, url: str, settings: Settings) -> list[dict
 
 async def _wait_for_challenge_items(
     page: PageLike, url: str, settings: Settings
-) -> list[dict[str, str]]:
+) -> list[dict[str, object]]:
     loop = asyncio.get_running_loop()
     deadline = loop.time() + settings.challenge_timeout_s
     while True:
@@ -146,7 +146,9 @@ async def _wait_for_challenge_items(
     raise PageParseError(url, title)
 
 
-async def _extract_from_page(page: PageLike, url: str, settings: Settings) -> list[dict[str, str]]:
+async def _extract_from_page(
+    page: PageLike, url: str, settings: Settings
+) -> list[dict[str, object]]:
     title, body = await _page_state(page, url, settings)
     if is_challenge_page(title, ""):
         return await _wait_for_challenge_items(page, url, settings)

@@ -88,7 +88,7 @@ class Settings(BaseSettings):
     timeout_s: float = Field(default=60.0, gt=0)
     selector_timeout_s: float = Field(default=15.0, gt=0)
     challenge_timeout_s: float = Field(default=60.0, gt=0)
-    delay_s: float = Field(default=1.0, ge=0)
+    delay_s: float = Field(default=3.0, ge=0)
     retries: int = Field(default=2, ge=0)
     retry_backoff_s: float = Field(default=1.0, ge=0)
     retry_backoff_factor: float = Field(default=2.0, ge=1)

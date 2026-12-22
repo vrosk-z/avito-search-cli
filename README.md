@@ -11,6 +11,8 @@ Stateless CLI parser for Avito search result pages. Loads pages with Camoufox in
 - Returns per-page listings together with `requested_pages` and `stop_reason`; fewer pages than requested stop cleanly with exit code `0`
 - Stops pagination on the first page error and keeps listings from earlier pages in the output
 - Retries transient page failures with exponential backoff and jitter
+- Collects card-level fields without extra listing requests: `location`, `params`, `description_preview`, `photos`, nested `seller`, `date_text`, `old_price`, `old_price_raw`, `discount`
+- Default pause between pages is `3` seconds to reduce IP rate limiting
 - `--plain` line-oriented output (default) and `--json` document with `requested_pages`, `stop_reason`, `pages`, and `errors`
 - Optional `http`, `https`, or `socks5` proxy (credentials are redacted from error messages)
 - Waits for Avito's HTTP 439 browser check to resolve; reports block and captcha pages as errors
@@ -47,10 +49,10 @@ uv run avito-search-cli "https://www.avito.ru/moskva?q=iphone" \
 | `--pages N` | `1` | Pages to fetch (`1..100`) |
 | `--proxy URL` | none | Proxy URL (overrides `AVITO_PROXY`) |
 | `--plain` | yes | One line per listing and one `error:` line per error |
-| `--json` | no | JSON document with `listings` and `errors` arrays |
+| `--json` | no | JSON document with `requested_pages`, `stop_reason`, `pages`, and `errors` |
 | `--output FILE` | stdout | Write output atomically to `FILE` |
 | `--timeout SECONDS` | `60` | Page navigation timeout |
-| `--delay SECONDS` | `1` | Pause between pages |
+| `--delay SECONDS` | `3` | Pause between pages |
 | `--challenge-timeout SECONDS` | `60` | Wait for Avito's browser check |
 | `--selector-timeout SECONDS` | `15` | Wait for listing cards |
 | `--retries N` | `2` | Retry attempts per page after transient failures |
@@ -72,7 +74,7 @@ Also read from `.env`. CLI flags take precedence.
 | `AVITO_TIMEOUT_S` | `60` | Navigation timeout |
 | `AVITO_SELECTOR_TIMEOUT_S` | `15` | Wait for listing cards |
 | `AVITO_CHALLENGE_TIMEOUT_S` | `60` | Browser check timeout |
-| `AVITO_DELAY_S` | `1` | Pause between pages |
+| `AVITO_DELAY_S` | `3` | Pause between pages |
 | `AVITO_RETRIES` | `2` | Retry attempts per page |
 | `AVITO_RETRY_BACKOFF_S` | `1` | Base retry backoff delay |
 | `AVITO_RETRY_BACKOFF_FACTOR` | `2` | Retry backoff multiplier |
@@ -100,13 +102,30 @@ The delay before the next attempt is `min(max_backoff, backoff * factor^(attempt
       "status": "ok",
       "listings": [
         {
-          "item_id": "7906500590",
-          "title": "iPhone 17, 256 ГБ, SIM + eSIM",
-          "price_min": 77000,
-          "price_max": 77000,
+          "item_id": "8305954550",
+          "title": "iPhone 18 Pro, 256 ГБ, SIM + eSIM",
+          "price_min": 93990,
+          "price_max": 93990,
           "price_unit": null,
-          "price_raw": "77 000 ₽",
-          "url": "https://www.avito.ru/moskva/telefony/iphone_17_256_gb_sim_esim_7906500590?context=..."
+          "price_raw": "93 990 ₽",
+          "url": "https://www.avito.ru/moskva/telefony/iphone_18_pro_256_gb_sim_esim_8305954550?context=...",
+          "location": "Савёловская, до 5 мин.",
+          "params": "Новый, 6.3″",
+          "description_preview": "Oригиhaльный Нobый Неактивированный. Акция Поkупaйтe С Выгoдой Тrаdе IN. Тrаdе IN Это обмен стаpoгo тeлефонa нa нoвый. Haпиши нaм прямо ceйчас и узнaй свою пepcонaльную скидку. Условия в трейд-Ин. IPhone 18 Pro, 256 ГБ. Цвeт: Бордовый (Burgundy...",
+          "photos": [
+            "https://20.img.avito.st/image/1/1.zKwsMbaAYEU6kcJEOHaeljSRYkGehmRFnuEBQZ4yYeeZkmRfOpHCRJo._rfllONv-JZP9IV_XEQGIHYEdBbeBTXsE7ydyzaZhGQ?cqp=2.2LhnDdKx1gU5sZ7QAbwhSdJoeYt5K_KL9JwGcCXpGrDVbBxJ1yJf9Jn7hY3rGWaiHtSha9zz1w=="
+          ],
+          "seller": {
+            "name": "SmartShop",
+            "url": "https://www.avito.ru/brands/i132085070",
+            "rating": 5.0,
+            "reviews": 2253,
+            "badges": ["Реквизиты проверены", "яПомогаю"]
+          },
+          "date_text": null,
+          "old_price": null,
+          "old_price_raw": null,
+          "discount": null
         }
       ]
     }
@@ -134,7 +153,16 @@ A response with errors has the same envelope:
           "price_max": null,
           "price_unit": null,
           "price_raw": "цена по акции",
-          "url": "https://www.avito.ru/moskva/telefony/iphone_17_256_gb_sim_esim_7789350181?context=..."
+          "url": "https://www.avito.ru/moskva/telefony/iphone_17_256_gb_sim_esim_7789350181?context=...",
+          "location": null,
+          "params": null,
+          "description_preview": null,
+          "photos": [],
+          "seller": null,
+          "date_text": null,
+          "old_price": null,
+          "old_price_raw": null,
+          "discount": null
         }
       ]
     },
@@ -177,7 +205,21 @@ Error objects have one of three shapes:
 - `{"type": "page", "page": N, "url": ..., "message": ...}` for a failed page; pagination stops and earlier pages remain in `pages`
 - `{"type": "fatal", "message": ...}` for errors before any page could be processed, such as an invalid URL or browser launch failure
 
-`--plain` prints `page N <url>` for each page, then one tab-separated line per listing (`item_id`, price, `title`, `url`), followed by `error:` lines. Price rendering uses `55000`, `от 5000`, `0-5000`, `5000/month`, or `price_raw` when the price was not parsed. Errors and page headers are written into the same output stream or `--output` file.
+`--plain` prints `page N <url>` for each page, then one compact tab-separated line per listing (`item_id`, price, `title`, `url`), followed by `error:` lines. Price rendering uses `55000`, `от 5000`, `0-5000`, `5000/month`, or `price_raw` when the price was not parsed. Errors and page headers are written into the same output stream or `--output` file. Full card fields are available in `--json`.
+
+### Card fields
+
+These fields are extracted from the search result card only, without opening listing pages:
+
+- `location`: free-form location text from `item-location`, for example `Савёловская, до 5 мин.`; this is not a structured address or separate metro field
+- `params`: short characteristics preview from `item-specific-params`, for example `Новый, 6.9″`
+- `description_preview`: truncated description snippet from the current card layout; relies on the inline `--module-max-lines-size` style and is not the full description
+- `photos`: list of photo URLs exposed by the card slider; a preview set, not necessarily the full listing gallery
+- `seller`: nested object `{"name", "url", "rating", "reviews", "badges"}` or `null`; `url` is the normalized Avito profile URL, `rating` is a number or `null`, `reviews` is an integer count or `null`
+- `date_text`: relative date text such as `3 дня назад` when present; only some cards show it
+- `old_price`, `old_price_raw`, `discount`: old price, its source text, and discount label such as `−5%` when present
+
+Not collected without additional listing requests: views, full description, full characteristics, exact publication timestamp, coordinates or exact address, and a separate metro field.
 
 ### Price fields
 
@@ -235,6 +277,8 @@ The live test fails with a list of invalid listings or parser errors. If Avito b
 - Pagination stops on the first failed page; listings from earlier pages are still written.
 - If fewer pages exist than requested, parsing stops on the empty or repeated page with exit code `0`; `stop_reason` and `pages` show where and why.
 - Retries cover transient page failures only; blocked pages and captcha challenges are reported without retrying.
+- `location` and `params` are free-form previews; structured address/metro, views, full description and full characteristics require opening individual listings, which this CLI does not do.
+- `description_preview` depends on the current card layout style and may disappear if Avito changes markup.
 - Search result pages only: does not open individual listings or persist state between runs.
 - Integration and live tests are not part of CI; run them locally after `uv run camoucat fetch`.
 

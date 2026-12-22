@@ -17,6 +17,7 @@ from .models import (
     PriceError,
     ScrapeError,
     SearchResult,
+    Seller,
 )
 
 _WHITESPACE_RE = re.compile(r"\s+")
@@ -34,6 +35,16 @@ def _one_line(text: str) -> str:
     return _WHITESPACE_RE.sub(" ", text).strip()
 
 
+def _seller_dict(seller: Seller) -> dict[str, object]:
+    return {
+        "name": seller.name,
+        "url": seller.url,
+        "rating": seller.rating,
+        "reviews": seller.reviews,
+        "badges": list(seller.badges),
+    }
+
+
 def _listing_dict(listing: Listing) -> dict[str, object]:
     return {
         "item_id": listing.item_id,
@@ -43,6 +54,15 @@ def _listing_dict(listing: Listing) -> dict[str, object]:
         "price_unit": listing.price_unit,
         "price_raw": listing.price_raw,
         "url": listing.url,
+        "location": listing.location,
+        "params": listing.params,
+        "description_preview": listing.description_preview,
+        "photos": list(listing.photos),
+        "seller": _seller_dict(listing.seller) if listing.seller is not None else None,
+        "date_text": listing.date_text,
+        "old_price": listing.old_price,
+        "old_price_raw": listing.old_price_raw,
+        "discount": listing.discount,
     }
 
 

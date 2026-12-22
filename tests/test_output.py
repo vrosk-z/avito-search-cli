@@ -14,6 +14,7 @@ from avito_search_cli.models import (
     PageResult,
     PriceError,
     SearchResult,
+    Seller,
 )
 from avito_search_cli.output import render_result, write_output
 
@@ -25,6 +26,21 @@ LISTING = Listing(
     price_unit="month",
     price_raw="1 200 ₽/мес",
     url="https://www.avito.ru/moskva/item_1",
+    location="Багратионовская, 6–10 мин.",
+    params="Новый, 6.9″",
+    description_preview="Короткое описание",
+    photos=("https://c90.img.avito.st/image/1",),
+    seller=Seller(
+        name="AppleStorry",
+        url="https://www.avito.ru/brands/i177740060",
+        rating=5.0,
+        reviews=2843,
+        badges=("Реквизиты проверены",),
+    ),
+    date_text="3 дня назад",
+    old_price=120890,
+    old_price_raw="120 890 ₽",
+    discount="−5%",
 )
 
 
@@ -72,6 +88,21 @@ def test_json_envelope_contains_pages_and_errors() -> None:
                         "price_unit": "month",
                         "price_raw": "1 200 ₽/мес",
                         "url": "https://www.avito.ru/moskva/item_1",
+                        "location": "Багратионовская, 6–10 мин.",
+                        "params": "Новый, 6.9″",
+                        "description_preview": "Короткое описание",
+                        "photos": ["https://c90.img.avito.st/image/1"],
+                        "seller": {
+                            "name": "AppleStorry",
+                            "url": "https://www.avito.ru/brands/i177740060",
+                            "rating": 5.0,
+                            "reviews": 2843,
+                            "badges": ["Реквизиты проверены"],
+                        },
+                        "date_text": "3 дня назад",
+                        "old_price": 120890,
+                        "old_price_raw": "120 890 ₽",
+                        "discount": "−5%",
                     }
                 ],
             },

@@ -3,32 +3,78 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping, Sequence
 from decimal import ROUND_HALF_UP, Decimal
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from .errors import InvalidUrlError
-from .models import Listing, ParsedPrice, PriceError
+from .models import Listing, ParsedPrice, PriceError, Seller
 
 BASE_URL = "https://www.avito.ru"
 ITEM_SELECTOR = '[data-marker="item"]'
 
 EXTRACT_ITEMS_JS = """
 els => els.map(el => {
+    const text = selector => {
+        const node = el.querySelector(selector);
+        return node ? (node.innerText || node.textContent || '').trim() : '';
+    };
     const link = el.querySelector('a[data-marker="item-title"]');
     const meta = el.querySelector('meta[itemprop="price"]');
     const price = el.querySelector('[data-marker="item-price"]');
-    const priceText = price ? price.textContent.trim() : '';
+    const priceText = price ? (price.innerText || price.textContent || '').trim() : '';
+    const sellerLink = el.querySelector('a[href*="src=search_seller_info"]');
+    const sellerLines = sellerLink
+        ? (sellerLink.innerText || '').split('\\n').map(line => line.trim()).filter(Boolean)
+        : [];
+    const photos = [
+        ...el.querySelectorAll('[data-marker^="slider-image/image-"]'),
+    ].map(node => (node.getAttribute('data-marker') || '').slice('slider-image/image-'.length));
+    for (const img of el.querySelectorAll('img[itemprop="image"]')) {
+        const src = img.getAttribute('src') || '';
+        if (src) photos.push(src);
+    }
+    const descCandidates = [...el.querySelectorAll('p')].filter(node => {
+        const style = node.getAttribute('style') || '';
+        const match = style.match(/--module-max-lines-size:\\s*(\\d+)/);
+        return match && Number(match[1]) >= 2;
+    });
+    descCandidates.sort((left, right) =>
+        (right.innerText || right.textContent || '').length
+        - (left.innerText || left.textContent || '').length
+    );
+    const description = descCandidates.length
+        ? (descCandidates[0].innerText || descCandidates[0].textContent || '').trim()
+        : '';
     return {
         item_id: el.getAttribute('data-item-id') || '',
-        title: link ? link.textContent.trim() : '',
-        href: link ? link.getAttribute('href') : '',
-        price: priceText || (meta ? meta.getAttribute('content') : ''),
+        title: link ? (link.innerText || link.textContent || '').trim() : '',
+        href: link ? link.getAttribute('href') || '' : '',
+        price: priceText || (meta ? meta.getAttribute('content') || '' : ''),
+        location: text('[data-marker="item-location"]'),
+        params: text('[data-marker="item-specific-params"]'),
+        description_preview: description,
+        photos: photos,
+        seller_name: text('[data-marker="seller-info/name"]')
+            || (sellerLines.length ? sellerLines[0] : ''),
+        seller_url: sellerLink ? sellerLink.getAttribute('href') || '' : '',
+        seller_rating: text('[data-marker="seller-info/score"]')
+            || text('[data-marker="seller-rating/score"]'),
+        seller_reviews: text('[data-marker="seller-info/summary"]'),
+        seller_badges: [...el.querySelectorAll('[data-marker^="badge-title-"]')]
+            .map(node => (node.innerText || node.textContent || '').trim())
+            .filter(Boolean),
+        date_text: text('[data-marker="item-date"]'),
+        old_price: text('[data-marker="old-price-value"]'),
+        discount: text('[data-marker="discount-value"]'),
     };
 })
 """
 
 _ITEM_ID_RE = re.compile(r"_(\d+)(?:[/?#]|$)")
 _DIGITS_RE = re.compile(r"^\d+$")
+_RATING_RE = re.compile(r"^\d+(?:[.,]\d+)?$")
+_REVIEWS_RE = re.compile(r"\d[\d\s\u00a0\u202f]*")
 _WHITESPACE_RE = re.compile(r"\s+")
 _LABEL_RE = re.compile(r"^(?:цена|стоимость)\s*:?\s*")
 _PUNCT_RE = re.compile(r"[.,:;!?()\[\]]+")
@@ -207,30 +253,108 @@ def extract_item_id(href: str) -> str | None:
     return matches[-1] if matches else None
 
 
-def _listing_url(href: str) -> str | None:
+def _absolute_avito_url(href: str, *, keep_query: bool) -> str | None:
     parsed = urlsplit(urljoin(BASE_URL, href))
     host = (parsed.hostname or "").lower()
     if parsed.scheme not in {"http", "https"}:
         return None
     if host != "avito.ru" and not host.endswith(".avito.ru"):
         return None
-    return urlunsplit(("https", host, parsed.path or "/", parsed.query, ""))
+    query = parsed.query if keep_query else ""
+    return urlunsplit(("https", host, parsed.path or "/", query, ""))
 
 
-def listings_from_raw(raw: list[dict[str, str]]) -> tuple[list[Listing], list[PriceError]]:
+def _listing_url(href: str) -> str | None:
+    return _absolute_avito_url(href, keep_query=True)
+
+
+def _seller_url(href: str) -> str | None:
+    return _absolute_avito_url(href, keep_query=False)
+
+
+def _image_url(value: str) -> str | None:
+    parsed = urlsplit(value)
+    if parsed.scheme != "https":
+        return None
+    host = (parsed.hostname or "").lower()
+    if (
+        host != "avito.ru"
+        and not host.endswith(".avito.ru")
+        and host != "avito.st"
+        and not host.endswith(".avito.st")
+    ):
+        return None
+    return value
+
+
+def _raw_string(value: object) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _optional_text(value: object) -> str | None:
+    text = _raw_string(value)
+    return text or None
+
+
+def _parse_rating(value: object) -> float | None:
+    text = _raw_string(value)
+    if not text or _RATING_RE.fullmatch(text) is None:
+        return None
+    rating = float(text.replace(",", "."))
+    return rating if 0 <= rating <= 5 else None
+
+
+def _parse_reviews(value: object) -> int | None:
+    text = _raw_string(value)
+    match = _REVIEWS_RE.search(text)
+    if match is None:
+        return None
+    digits = re.sub(r"\D", "", match.group(0))
+    return int(digits) if digits else None
+
+
+def _parse_badges(value: object) -> tuple[str, ...]:
+    if not isinstance(value, list):
+        return ()
+    badges: list[str] = []
+    seen: set[str] = set()
+    for item in value:
+        text = _raw_string(item)
+        if text and text not in seen:
+            seen.add(text)
+            badges.append(text)
+    return tuple(badges)
+
+
+def _parse_photos(value: object) -> tuple[str, ...]:
+    if not isinstance(value, list):
+        return ()
+    photos: list[str] = []
+    seen: set[str] = set()
+    for item in value:
+        url = _image_url(_raw_string(item))
+        if url is not None and url not in seen:
+            seen.add(url)
+            photos.append(url)
+    return tuple(photos)
+
+
+def listings_from_raw(
+    raw: Sequence[Mapping[str, object]],
+) -> tuple[list[Listing], list[PriceError]]:
     listings: list[Listing] = []
     errors: list[PriceError] = []
     seen: set[str] = set()
     for card in raw:
-        title = (card.get("title") or "").strip()
-        href = (card.get("href") or "").strip()
-        card_id = (card.get("item_id") or "").strip()
+        title = _raw_string(card.get("title"))
+        href = _raw_string(card.get("href"))
+        card_id = _raw_string(card.get("item_id"))
         item_id = card_id if _DIGITS_RE.fullmatch(card_id) else extract_item_id(href)
         url = _listing_url(href) if href else None
         if not title or url is None or item_id is None or item_id in seen:
             continue
         seen.add(item_id)
-        price_raw = (card.get("price") or "").strip()
+        price_raw = _raw_string(card.get("price"))
         try:
             price = parse_price(price_raw)
         except ValueError as exc:
@@ -242,6 +366,46 @@ def listings_from_raw(raw: list[dict[str, str]]) -> tuple[list[Listing], list[Pr
             price_min = price.price_min
             price_max = price.price_max
             price_unit = price.unit
+
+        old_price_raw = _optional_text(card.get("old_price"))
+        old_price: int | None = None
+        if old_price_raw is not None:
+            try:
+                parsed_old_price = parse_price(old_price_raw)
+            except ValueError as exc:
+                errors.append(PriceError(item_id=item_id, url=url, message=f"old price: {exc}"))
+            else:
+                if (
+                    parsed_old_price.price_min is not None
+                    and parsed_old_price.price_min == parsed_old_price.price_max
+                    and parsed_old_price.unit is None
+                ):
+                    old_price = parsed_old_price.price_min
+
+        seller_name = _optional_text(card.get("seller_name"))
+        seller_href = _raw_string(card.get("seller_url"))
+        seller_url = _seller_url(seller_href) if seller_href else None
+        seller_rating = _parse_rating(card.get("seller_rating"))
+        seller_reviews = _parse_reviews(card.get("seller_reviews"))
+        seller_badges = _parse_badges(card.get("seller_badges"))
+        seller = (
+            Seller(
+                name=seller_name,
+                url=seller_url,
+                rating=seller_rating,
+                reviews=seller_reviews,
+                badges=seller_badges,
+            )
+            if (
+                seller_name is not None
+                or seller_url is not None
+                or seller_rating is not None
+                or seller_reviews is not None
+                or seller_badges
+            )
+            else None
+        )
+
         listings.append(
             Listing(
                 item_id=item_id,
@@ -251,6 +415,15 @@ def listings_from_raw(raw: list[dict[str, str]]) -> tuple[list[Listing], list[Pr
                 price_unit=price_unit,
                 price_raw=price_raw,
                 url=url,
+                location=_optional_text(card.get("location")),
+                params=_optional_text(card.get("params")),
+                description_preview=_optional_text(card.get("description_preview")),
+                photos=_parse_photos(card.get("photos")),
+                seller=seller,
+                date_text=_optional_text(card.get("date_text")),
+                old_price=old_price,
+                old_price_raw=old_price_raw,
+                discount=_optional_text(card.get("discount")),
             )
         )
     return listings, errors

@@ -22,7 +22,7 @@ PAGE3_URL = f"{SEARCH_URL}&p=3"
 
 class PageFixture(TypedDict, total=False):
     status: int
-    items: list[dict[str, str]]
+    items: list[dict[str, object]]
     title: str
     body: str
     timeout: bool
@@ -65,7 +65,7 @@ class FakePage:
             raise PlaywrightTimeoutError("selector timeout")
         return None
 
-    async def eval_on_selector_all(self, selector: str, expression: str) -> list[dict[str, str]]:
+    async def eval_on_selector_all(self, selector: str, expression: str) -> list[dict[str, object]]:
         self.eval_calls += 1
         if self.eval_error is not None:
             raise self.eval_error
@@ -135,7 +135,7 @@ def make_settings(
     )
 
 
-def card(item_id: str, price: str = "1 000 ₽") -> dict[str, str]:
+def card(item_id: str, price: str = "1 000 ₽") -> dict[str, object]:
     return {
         "item_id": item_id,
         "title": f"Item {item_id}",
@@ -323,7 +323,7 @@ async def test_unknown_page_collects_parse_error() -> None:
 
 
 async def test_bad_price_keeps_listing_and_collects_price_error() -> None:
-    bad_card = {
+    bad_card: dict[str, object] = {
         "item_id": "42",
         "title": "Broken price",
         "href": "/moskva/item_42",

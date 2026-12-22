@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 
 from avito_search_cli.errors import InvalidUrlError
-from avito_search_cli.models import ParsedPrice
+from avito_search_cli.models import ParsedPrice, Seller
 from avito_search_cli.parse import (
     extract_item_id,
     is_blocked_page,
@@ -207,6 +207,73 @@ def test_listings_from_raw_keeps_bad_price_with_raw_and_error() -> None:
     assert errors[0].item_id == "42"
     assert errors[0].url == "https://www.avito.ru/moskva/item_42"
     assert "unrecognized price format" in errors[0].message
+
+
+def test_listings_from_raw_keeps_card_fields() -> None:
+    raw = [
+        {
+            "item_id": "1",
+            "title": "iPhone 17",
+            "href": "/moskva/item_1",
+            "price": "55 000 ₽",
+            "location": "Багратионовская, 6–10 мин.",
+            "params": "Новый, 6.9″",
+            "description_preview": "Короткое описание",
+            "photos": [
+                "https://c90.img.avito.st/image/1",
+                "https://c90.img.avito.st/image/1",
+                "https://evil.example/photo",
+                "http://c90.img.avito.st/image/2",
+            ],
+            "seller_name": "AppleStorry",
+            "seller_url": "/brands/i177740060?iid=1&src=search_seller_info",
+            "seller_rating": "5,0",
+            "seller_reviews": "2 843 отзыва",
+            "seller_badges": ["Реквизиты проверены", "яПомогаю", "Реквизиты проверены"],
+            "date_text": "3 дня назад",
+            "old_price": "120 890 ₽",
+            "discount": " −5% ",
+        }
+    ]
+
+    listings, errors = listings_from_raw(raw)
+
+    assert errors == []
+    listing = listings[0]
+    assert listing.location == "Багратионовская, 6–10 мин."
+    assert listing.params == "Новый, 6.9″"
+    assert listing.description_preview == "Короткое описание"
+    assert listing.photos == ("https://c90.img.avito.st/image/1",)
+    assert listing.seller == Seller(
+        name="AppleStorry",
+        url="https://www.avito.ru/brands/i177740060",
+        rating=5.0,
+        reviews=2843,
+        badges=("Реквизиты проверены", "яПомогаю"),
+    )
+    assert listing.date_text == "3 дня назад"
+    assert listing.old_price == 120890
+    assert listing.old_price_raw == "120 890 ₽"
+    assert listing.discount == "−5%"
+
+
+def test_listings_from_raw_reports_bad_old_price_and_keeps_raw() -> None:
+    raw = [
+        {
+            "item_id": "1",
+            "title": "Item",
+            "href": "/moskva/item_1",
+            "price": "1 000 ₽",
+            "old_price": "непонятно",
+        }
+    ]
+
+    listings, errors = listings_from_raw(raw)
+
+    assert listings[0].old_price is None
+    assert listings[0].old_price_raw == "непонятно"
+    assert len(errors) == 1
+    assert "old price" in errors[0].message
 
 
 def test_listings_from_raw_rejects_external_links() -> None:

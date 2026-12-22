@@ -79,7 +79,7 @@ def build_parser() -> _ArgumentParser:
         type=float,
         default=None,
         metavar="SECONDS",
-        help="delay between pages (default: 1)",
+        help="delay between pages (default: 3)",
     )
     parser.add_argument(
         "--challenge-timeout",

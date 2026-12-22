@@ -99,6 +99,10 @@ def test_settings_accepts_empty_proxy_env(monkeypatch: pytest.MonkeyPatch) -> No
     assert Settings().proxy is None
 
 
+def test_settings_default_delay_is_three_seconds() -> None:
+    assert Settings().delay_s == 3.0
+
+
 @pytest.mark.parametrize("value", [float("inf"), float("-inf"), float("nan")])
 def test_settings_rejects_non_finite_timeouts(value: float) -> None:
     with pytest.raises(ValidationError):
