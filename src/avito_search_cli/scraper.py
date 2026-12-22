@@ -128,13 +128,17 @@ async def _wait_for_challenge_items(
                 body = await page.evaluate(BODY_TEXT_JS)
             except PlaywrightError as exc:
                 state_error = exc
-            if (
-                state_error is None
-                and is_empty_search_page(title, body)
-                and not is_challenge_page(title, body)
-                and not is_blocked_page(title, body)
-            ):
-                return []
+            if state_error is None:
+                if is_challenge_page(title, ""):
+                    pass
+                elif is_blocked_page(title, ""):
+                    raise BlockedError(url, title)
+                elif is_challenge_page(title, body):
+                    pass
+                elif is_blocked_page(title, body):
+                    raise BlockedError(url, title)
+                elif is_empty_search_page(title, body):
+                    return []
         remaining = deadline - loop.time()
         if remaining <= 0:
             break

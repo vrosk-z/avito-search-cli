@@ -111,6 +111,18 @@ class ChallengeToEmptyPage(FakePage):
         return "По вашему запросу ничего не найдено"
 
 
+class ChallengeToBlockedPage(FakePage):
+    async def title(self) -> str:
+        if self.eval_calls < 2:
+            return "Доступ ограничен: проверка безопасности"
+        return "Доступ ограничен: проблема с IP"
+
+    async def evaluate(self, expression: str) -> str:
+        if self.eval_calls < 2:
+            return "Нужна небольшая проверка браузера"
+        return "Доступ ограничен: проблема с IP"
+
+
 def make_settings(
     *,
     pages: int = 1,
@@ -567,6 +579,30 @@ async def test_challenge_resolving_to_empty_search_returns_empty() -> None:
     assert result.errors == ()
     assert result.pages == (PageResult(page=1, url=SEARCH_URL, status="empty", listings=()),)
     assert result.stop_reason == "empty"
+
+
+async def test_challenge_resolving_to_block_fails_without_waiting_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(scraper, "CHALLENGE_POLL_S", 0.1)
+    page = ChallengeToBlockedPage(
+        {
+            SEARCH_URL: {
+                "status": 439,
+                "items": [],
+                "title": "Доступ ограничен: проверка безопасности",
+                "body": "Нужна небольшая проверка браузера",
+            }
+        }
+    )
+
+    result = await scrape(page, make_settings(challenge_timeout=5.0))
+
+    assert len(result.errors) == 1
+    error = result.errors[0]
+    assert isinstance(error, PageError)
+    assert "blocked" in error.message.lower()
+    assert page.eval_calls == 2
 
 
 async def test_challenge_timeout_collects_page_error() -> None:
