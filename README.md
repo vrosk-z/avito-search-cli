@@ -4,7 +4,7 @@ Stateless CLI parser for Avito search result pages. Loads pages with Camoufox in
 
 ![avito-search-cli --plain output in the default blue dark theme](docs/media/plain-dark.png)
 
-Preview renders for `plain` and `json` in every color theme and polarity live in `docs/media/` (`plain-dark.png`, `json-light.png`, `plain-orange-dark.png`, `json-green-light.png`, and so on).
+Preview renders for `plain` and `json` in all three color themes (blue default, orange, green) and both polarities live in `docs/media/` (`plain-dark.png`, `json-light.png`, `plain-orange-dark.png`, `json-green-light.png`, and so on).
 
 ## Features
 
