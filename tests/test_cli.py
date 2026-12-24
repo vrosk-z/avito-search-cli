@@ -380,6 +380,14 @@ def test_cli_rejects_invalid_pages_from(value: str, capsys: pytest.CaptureFixtur
     assert "invalid configuration" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("value", ["0", "-1"])
+def test_cli_rejects_invalid_limit(value: str, capsys: pytest.CaptureFixture[str]) -> None:
+    code = cli.main([SEARCH_URL, "--limit", value])
+
+    assert code == 2
+    assert "invalid configuration" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("value", ["inf", "-inf", "nan"])
 def test_cli_rejects_non_finite_backoff(value: str, capsys: pytest.CaptureFixture[str]) -> None:
     code = cli.main([SEARCH_URL, f"--backoff={value}"])
@@ -460,6 +468,8 @@ def test_cli_passes_flags_to_settings(monkeypatch: pytest.MonkeyPatch, tmp_path:
             "2",
             "--pages-from",
             "3",
+            "--limit",
+            "5",
             "--profile-dir",
             str(profile),
             "--headful",
@@ -491,6 +501,7 @@ def test_cli_passes_flags_to_settings(monkeypatch: pytest.MonkeyPatch, tmp_path:
     assert isinstance(settings, Settings)
     assert settings.pages == 2
     assert settings.pages_from == 3
+    assert settings.limit == 5
     assert settings.profile_dir == profile
     assert settings.headless is False
     assert settings.timeout_s == 30

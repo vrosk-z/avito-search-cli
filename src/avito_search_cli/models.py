@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 type PageStatus = Literal["ok", "empty", "repeated", "error"]
-type StopReason = Literal["completed", "empty", "repeated", "page_error", "fatal"]
+type StopReason = Literal["completed", "empty", "repeated", "page_error", "fatal", "limit"]
 
 
 @dataclass(frozen=True, slots=True)

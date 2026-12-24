@@ -69,6 +69,7 @@ def test_settings_reads_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AVITO_PROXY", "socks5://user:pass@127.0.0.1:1080")
     monkeypatch.setenv("AVITO_PAGES", "2")
     monkeypatch.setenv("AVITO_PAGES_FROM", "4")
+    monkeypatch.setenv("AVITO_LIMIT", "5")
     monkeypatch.setenv("AVITO_DELAY_S", "0")
     monkeypatch.setenv("AVITO_RETRIES", "3")
     monkeypatch.setenv("AVITO_RETRY_BACKOFF_S", "0.5")
@@ -83,6 +84,7 @@ def test_settings_reads_env(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.proxy.server == "socks5://127.0.0.1:1080"
     assert settings.pages == 2
     assert settings.pages_from == 4
+    assert settings.limit == 5
     assert settings.delay_s == 0
     assert settings.retries == 3
     assert settings.retry_backoff_s == 0.5
@@ -107,6 +109,7 @@ def test_settings_default_delay_is_three_seconds() -> None:
     settings = Settings()
     assert settings.delay_s == 3.0
     assert settings.pages_from is None
+    assert settings.limit is None
     assert settings.profile_dir is None
     assert settings.headless is True
 
@@ -150,6 +153,8 @@ def test_settings_rejects_non_finite_timeouts(value: float) -> None:
         {"selector_timeout_s": 0},
         {"pages_from": 0},
         {"pages_from": 101},
+        {"limit": 0},
+        {"limit": -1},
     ],
 )
 def test_settings_rejects_invalid_retry_config(kwargs: dict[str, object]) -> None:

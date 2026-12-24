@@ -276,16 +276,26 @@ async def scrape_pages(page: PageLike, url: str, settings: Settings) -> SearchRe
             pages.append(PageResult(page=page_number, url=target, status="error", listings=()))
             stop_reason = "page_error"
             break
-        errors.extend(price_errors)
         if not listings:
+            errors.extend(price_errors)
             pages.append(PageResult(page=page_number, url=target, status="empty", listings=()))
             stop_reason = "empty"
             break
         new_listings: list[Listing] = []
+        limit_truncated_page = False
         for listing in listings:
-            if listing.item_id not in seen:
-                seen[listing.item_id] = listing
-                new_listings.append(listing)
+            if listing.item_id in seen:
+                continue
+            if settings.limit is not None and len(seen) >= settings.limit:
+                limit_truncated_page = True
+                break
+            seen[listing.item_id] = listing
+            new_listings.append(listing)
+        if limit_truncated_page:
+            kept_ids = {listing.item_id for listing in new_listings}
+            errors.extend(error for error in price_errors if error.item_id in kept_ids)
+        else:
+            errors.extend(price_errors)
         if offset > 0 and not new_listings:
             pages.append(PageResult(page=page_number, url=target, status="repeated", listings=()))
             stop_reason = "repeated"
@@ -298,6 +308,10 @@ async def scrape_pages(page: PageLike, url: str, settings: Settings) -> SearchRe
                 listings=tuple(new_listings),
             )
         )
+        limit_reached = settings.limit is not None and len(seen) >= settings.limit
+        if limit_reached and (limit_truncated_page or offset + 1 < settings.pages):
+            stop_reason = "limit"
+            break
         if offset + 1 < settings.pages and settings.delay_s > 0:
             await asyncio.sleep(settings.delay_s)
     return SearchResult(

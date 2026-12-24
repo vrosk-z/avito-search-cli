@@ -17,6 +17,7 @@ Preview renders for `plain` and `json` in all three color themes (blue default, 
 - Retries transient page failures with exponential backoff and jitter
 - Collects card-level fields without extra listing requests: `location`, `params`, `description_preview`, `photos`, nested `seller`, `date_text`, `old_price`, `old_price_raw`, `discount`
 - Default pause between pages is `3` seconds to reduce IP rate limiting
+- `--limit N` caps returned listings and stops pagination once the limit is reached
 - `--plain` line-oriented output (default) and `--json` document with `requested_pages`, `stop_reason`, `pages`, and `errors`
 - Optional `http`, `https`, or `socks5` proxy (credentials are redacted from error messages)
 - Optional persistent browser profile via `--profile-dir`; `--open-browser` opens a browser without parsing, `--headful` shows the window for manual login
@@ -43,6 +44,7 @@ uv run avito-search-cli "https://www.avito.ru/moskva?q=iphone"
 uv run avito-search-cli "https://www.avito.ru/moskva?q=iphone" --pages 2 --json
 uv run avito-search-cli "https://www.avito.ru/moskva?q=iphone" --pages 2 --pages-from 5 --json
 uv run avito-search-cli "https://www.avito.ru/moskva?q=iphone" --json --output listings.json
+uv run avito-search-cli "https://www.avito.ru/moskva?q=iphone" --limit 1 --json
 uv run avito-search-cli "https://www.avito.ru/moskva?q=iphone" \
   --proxy "socks5://user:password@proxy.example:1080"
 uv run avito-search-cli --profile-dir local/avito-profile --open-browser --headful
@@ -56,6 +58,7 @@ uv run avito-search-cli --profile-dir local/avito-profile "https://www.avito.ru/
 | `url` | required | Avito search URL (`avito.ru` or subdomain; HTTP normalized to HTTPS) |
 | `--pages N` | `1` | Pages to fetch (`1..100`) |
 | `--pages-from N` | URL `p` or `1` | First page number (`1..100`); overrides `p` in URL |
+| `--limit N` | none | Maximum listings to return (`>=1`); stops after the listing cap is reached |
 | `--profile-dir DIR` | none | Persistent browser profile directory for cookies and login state |
 | `--open-browser` | no | Open browser and wait until the window is closed; does not parse |
 | `--headless` | yes | Run browser without a window |
@@ -87,6 +90,7 @@ Also read from `.env`. CLI flags take precedence.
 | `AVITO_HEADLESS` | `true` | Set `false` to show the browser window |
 | `AVITO_PAGES` | `1` | Pages to fetch |
 | `AVITO_PAGES_FROM` | unset | First page number; overrides `p` in URL |
+| `AVITO_LIMIT` | unset | Maximum listings to return |
 | `AVITO_TIMEOUT_S` | `60` | Navigation timeout |
 | `AVITO_SELECTOR_TIMEOUT_S` | `15` | Wait for listing cards |
 | `AVITO_CHALLENGE_TIMEOUT_S` | `60` | Browser check timeout |
@@ -221,7 +225,7 @@ A response with errors has the same envelope:
 Top-level fields:
 
 - `requested_pages`: number of pages requested via `--pages`
-- `stop_reason`: `completed`, `empty`, `repeated`, `page_error`, or `fatal`
+- `stop_reason`: `completed`, `limit`, `empty`, `repeated`, `page_error`, or `fatal`; `limit` means the `--limit` cap stopped collection before every remaining listing or page was returned
 - `pages`: fetched pages in order, each with the actual Avito `page` number, `url`, `status` (`ok`, `empty`, `repeated`, or `error`), and `listings`
 - `errors`: price, page, and fatal errors
 

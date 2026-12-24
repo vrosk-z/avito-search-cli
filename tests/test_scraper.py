@@ -127,6 +127,7 @@ def make_settings(
     *,
     pages: int = 1,
     pages_from: int | None = None,
+    limit: int | None = None,
     challenge_timeout: float = 5.0,
     retries: int = 0,
     retry_backoff_s: float = 0.0,
@@ -137,6 +138,7 @@ def make_settings(
     return Settings(
         pages=pages,
         pages_from=pages_from,
+        limit=limit,
         delay_s=0,
         timeout_s=5,
         selector_timeout_s=1,
@@ -255,6 +257,86 @@ async def test_pages_from_overrides_url_page_parameter() -> None:
 
     assert [(p.page, p.status) for p in result.pages] == [(3, "ok")]
     assert result.pages[0].url == f"{SEARCH_URL}&p=3"
+
+
+async def test_limit_trims_page_and_reports_limit() -> None:
+    page = FakePage({SEARCH_URL: {"items": [card("1"), card("2"), card("3")]}})
+
+    result = await scrape(page, make_settings(pages=1, limit=2))
+
+    assert [item.item_id for item in result.listings] == ["1", "2"]
+    assert [item.item_id for item in result.pages[0].listings] == ["1", "2"]
+    assert result.stop_reason == "limit"
+    assert result.requested_pages == 1
+    assert page.visited == [SEARCH_URL]
+
+
+async def test_limit_at_page_end_completes_requested_pages() -> None:
+    page = FakePage({SEARCH_URL: {"items": [card("1"), card("2")]}})
+
+    result = await scrape(page, make_settings(pages=1, limit=2))
+
+    assert [item.item_id for item in result.listings] == ["1", "2"]
+    assert result.stop_reason == "completed"
+    assert page.visited == [SEARCH_URL]
+
+
+async def test_limit_stops_pagination_before_next_page() -> None:
+    page = FakePage(
+        {
+            SEARCH_URL: {"items": [card("1"), card("2")]},
+            PAGE2_URL: {"items": [card("3")]},
+        }
+    )
+
+    result = await scrape(page, make_settings(pages=2, limit=2))
+
+    assert [item.item_id for item in result.listings] == ["1", "2"]
+    assert len(result.pages) == 1
+    assert result.stop_reason == "limit"
+    assert result.requested_pages == 2
+    assert page.visited == [SEARCH_URL]
+
+
+async def test_limit_trims_later_page_and_drops_omitted_price_errors() -> None:
+    page = FakePage(
+        {
+            SEARCH_URL: {"items": [card("1")]},
+            PAGE2_URL: {
+                "items": [
+                    card("2", price="непонятно"),
+                    card("3"),
+                    card("4", price="непонятно"),
+                ]
+            },
+        }
+    )
+
+    result = await scrape(page, make_settings(pages=2, limit=2))
+
+    assert [item.item_id for item in result.listings] == ["1", "2"]
+    assert [item.item_id for item in result.pages[1].listings] == ["2"]
+    assert result.stop_reason == "limit"
+    assert len(result.errors) == 1
+    error = result.errors[0]
+    assert isinstance(error, PriceError)
+    assert error.item_id == "2"
+    assert page.visited == [SEARCH_URL, PAGE2_URL]
+
+
+async def test_limit_ignores_duplicate_listings_when_reaching_cap() -> None:
+    page = FakePage(
+        {
+            SEARCH_URL: {"items": [card("1")]},
+            PAGE2_URL: {"items": [card("1"), card("2")]},
+        }
+    )
+
+    result = await scrape(page, make_settings(pages=2, limit=2))
+
+    assert [item.item_id for item in result.listings] == ["1", "2"]
+    assert result.stop_reason == "completed"
+    assert page.visited == [SEARCH_URL, PAGE2_URL]
 
 
 async def test_page_error_uses_actual_page_number_with_pages_from() -> None:

@@ -54,6 +54,13 @@ def build_parser() -> _ArgumentParser:
         help="first page number; overrides p in URL (default: URL p or 1)",
     )
     parser.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        metavar="N",
+        help="maximum listings to return (default: no limit)",
+    )
+    parser.add_argument(
         "--profile-dir",
         type=Path,
         default=None,
@@ -183,6 +190,7 @@ class _SettingsOverrides(TypedDict, total=False):
     headless: bool
     pages: int
     pages_from: int
+    limit: int
     timeout_s: float
     delay_s: float
     challenge_timeout_s: float
@@ -210,6 +218,8 @@ def _build_settings(args: argparse.Namespace) -> Settings:
         overrides["pages"] = args.pages
     if args.pages_from is not None:
         overrides["pages_from"] = args.pages_from
+    if args.limit is not None:
+        overrides["limit"] = args.limit
     if args.timeout is not None:
         overrides["timeout_s"] = args.timeout
     if args.delay is not None:
